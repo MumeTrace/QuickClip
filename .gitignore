@@ -1,0 +1,38 @@
+# Build directories
+build/
+out/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+
+# Visual Studio
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.VC.db
+*.ipch
+
+# C/C++ build artifacts
+*.obj
+*.o
+*.pdb
+*.ilk
+*.iobj
+*.ipdb
+*.idb
+*.tlog
+*.log
+*.exe
+*.dll
+*.lib
+*.exp
+*.recipe
+*.lastbuildstate
+
+# IDE
+.vscode/
+.idea/
+CMakeUserPresets.json
