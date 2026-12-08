@@ -560,7 +560,8 @@ UpsertResult SqliteStorage::UpsertText(const std::string& utf8Text,
 
 std::vector<core::ClipSummary> SqliteStorage::ListSummaries(std::string_view searchQuery,
                                                             std::size_t limit,
-                                                            std::size_t offset) {
+                                                            std::size_t offset,
+                                                            std::optional<core::ClipKind> kindFilter) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (db_ == nullptr) {
         return {};
@@ -569,35 +570,40 @@ std::vector<core::ClipSummary> SqliteStorage::ListSummaries(std::string_view sea
     std::vector<core::ClipSummary> summaries;
     StatementGuard stmt;
 
-    // 列表分页只读取正文前缀用于生成摘要，避免大文本全量拷入 UI 列表
-    if (searchQuery.empty()) {
-        const char* sql =
-            "SELECT id, kind, bytes, last_ms, pinned, substr(COALESCE(body, ''), 1, 512) "
-            "FROM clip "
-            "ORDER BY pinned DESC, last_ms DESC, id DESC "
-            "LIMIT ? OFFSET ?;";
-        const int rc = sqlite3_prepare_v2(db_, sql, -1, stmt.AddressOf(), nullptr);
-        if (rc != SQLITE_OK) {
-            ThrowSqliteError(rc, "Failed to prepare summary list query");
-        }
-        sqlite3_bind_int64(stmt.Get(), 1, static_cast<sqlite3_int64>(limit));
-        sqlite3_bind_int64(stmt.Get(), 2, static_cast<sqlite3_int64>(offset));
-    } else {
-        const char* sql =
-            "SELECT id, kind, bytes, last_ms, pinned, substr(COALESCE(body, ''), 1, 512) "
-            "FROM clip "
-            "WHERE kind='text' AND body LIKE ? ESCAPE '\\' "
-            "ORDER BY pinned DESC, last_ms DESC, id DESC "
-            "LIMIT ? OFFSET ?;";
-        const int rc = sqlite3_prepare_v2(db_, sql, -1, stmt.AddressOf(), nullptr);
-        if (rc != SQLITE_OK) {
-            ThrowSqliteError(rc, "Failed to prepare filtered summary query");
-        }
-        const std::string likePattern = EscapeLikePattern(searchQuery);
-        sqlite3_bind_text(stmt.Get(), 1, likePattern.data(), static_cast<int>(likePattern.size()), SQLITE_TRANSIENT);
-        sqlite3_bind_int64(stmt.Get(), 2, static_cast<sqlite3_int64>(limit));
-        sqlite3_bind_int64(stmt.Get(), 3, static_cast<sqlite3_int64>(offset));
+    // 动态拼装类型筛选与搜索条件，列表分页仅读取正文前缀用于生成摘要
+    std::string sql =
+        "SELECT id, kind, bytes, last_ms, pinned, substr(COALESCE(body, ''), 1, 512) "
+        "FROM clip WHERE 1=1";
+    if (kindFilter.has_value()) {
+        sql += " AND kind=?";
     }
+    if (!searchQuery.empty()) {
+        sql += " AND kind='text' AND body LIKE ? ESCAPE '\\'";
+    }
+    sql += " ORDER BY pinned DESC, last_ms DESC, id DESC LIMIT ? OFFSET ?;";
+
+    const int rc = sqlite3_prepare_v2(db_, sql.c_str(), -1, stmt.AddressOf(), nullptr);
+    if (rc != SQLITE_OK) {
+        ThrowSqliteError(rc, "Failed to prepare summary list query");
+    }
+
+    int bindIdx = 1;
+    if (kindFilter.has_value()) {
+        const char* kindStr = core::ClipKindToDbString(*kindFilter);
+        sqlite3_bind_text(stmt.Get(), bindIdx++, kindStr, -1, SQLITE_STATIC);
+    }
+    std::string likePattern;
+    if (!searchQuery.empty()) {
+        likePattern = EscapeLikePattern(searchQuery);
+        sqlite3_bind_text(
+            stmt.Get(),
+            bindIdx++,
+            likePattern.data(),
+            static_cast<int>(likePattern.size()),
+            SQLITE_TRANSIENT);
+    }
+    sqlite3_bind_int64(stmt.Get(), bindIdx++, static_cast<sqlite3_int64>(limit));
+    sqlite3_bind_int64(stmt.Get(), bindIdx++, static_cast<sqlite3_int64>(offset));
 
     while (sqlite3_step(stmt.Get()) == SQLITE_ROW) {
         core::ClipSummary summary;

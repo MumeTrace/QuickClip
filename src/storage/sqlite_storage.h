@@ -134,11 +134,13 @@ public:
      * @param searchQuery 可选搜索关键字（为空时返回全部；子串匹配）
      * @param limit 本页最大条数
      * @param offset 分页偏移量
+     * @param kindFilter 可选记录类型筛选（为空时返回全部类型）
      * @return std::vector<core::ClipSummary> 轻量摘要列表
      */
     std::vector<core::ClipSummary> ListSummaries(std::string_view searchQuery,
                                                  std::size_t limit,
-                                                 std::size_t offset);
+                                                 std::size_t offset,
+                                                 std::optional<core::ClipKind> kindFilter = std::nullopt);
 
     /**
      * @brief 按稳定记录 ID 读取完整剪贴板条目（用于回填写回与详情查看）

@@ -1,12 +1,12 @@
 /**
  * @file main_window.h
- * @brief 第二阶段基础主历史列表界面（搜索、分页摘要、置顶、删除与清空）
- * @details 严格落实第一阶段 3.1/3.2 与第二阶段 5.1/5.2 规范：
- *          - 列表分页加载摘要，控件 ID 与选区绑定稳定记录 ID 而非行号；
- *          - 新记录到达时不抢走当前选择；
- *          - 文本按原始数据 TextUnformatted 绘制，双向控制符已在摘要中可见化；
- *          - 输入法组合未提交时 Enter 不触发粘贴；
- *          - 单条删除立即校准相邻选区；清空提供“同时删除置顶记录”复选框与二次确认。
+ * @brief 第二阶段主剪贴板历史列表界面（严格对齐 prototype/剪贴板原型-总览.html 样式与布局）
+ * @details 严格落实原型与阶段设计规范：
+ *          1. 纯白 360x520 画布，右上角黑色齿轮图标按钮直达设置中心；
+ *          2. 顶部 4 个品牌蓝描边圆角分类按钮（全部 / 文本 / 图片 / 文件）接通真实类型筛选；
+ *          3. 紧凑搜索栏与圆角白底历史卡片，控件 ID 与选区绑定稳定记录 ID 而非行号；
+ *          4. 文本按原始数据 TextUnformatted 绘制，双向控制符已在摘要中可见化；
+ *          5. 输入法组合未提交时 Enter 不触发粘贴，单删平滑校准相邻选区，清空支持含置顶二次确认。
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,20 @@
 #include "storage/sqlite_storage.h"
 
 namespace quickclip::ui {
+
+/**
+ * @brief 主界面顶部分类筛选标签（与原型 4 个按钮一一对应）
+ */
+enum class ClipCategoryTab {
+    /** 全部记录 */
+    All = 0,
+    /** 纯文本记录 */
+    Text = 1,
+    /** 图片记录（第三阶段接入捕获） */
+    Image = 2,
+    /** 文件与压缩包记录（第四阶段接入捕获） */
+    File = 3
+};
 
 /**
  * @brief 主历史界面与上层应用的交互动作回调
@@ -44,7 +59,7 @@ struct MainWindowActions {
 };
 
 /**
- * @brief QuickClip 第二阶段主历史窗口视图控制器
+ * @brief QuickClip 主历史窗口视图控制器
  */
 class MainWindow {
 public:
@@ -100,7 +115,34 @@ public:
 
 private:
     /**
-     * @brief 重新查询当前搜索条件与页码下的摘要列表，并保持稳定选区 ID
+     * @brief 将当前分类标签转换为存储层类型筛选条件
+     *
+     * @return std::optional<core::ClipKind> 为空表示全部类型
+     */
+    std::optional<core::ClipKind> CurrentKindFilter() const noexcept;
+
+    /**
+     * @brief 绘制右上角 24x24 矢量黑色齿轮设置按钮（对应原型 #101010 齿轮图标）
+     *
+     * @return true 用户点击了设置图标
+     */
+    bool DrawSettingsGearButton();
+
+    /**
+     * @brief 绘制原型 4 个等宽蓝色圆角分类标签（全部 / 文本 / 图片 / 文件）
+     */
+    void DrawCategoryTabs();
+
+    /**
+     * @brief 绘制单张圆角历史记录卡片
+     *
+     * @param index 当前列表下标
+     * @param item 摘要记录实体
+     */
+    void DrawHistoryCard(std::size_t index, const core::ClipSummary& item);
+
+    /**
+     * @brief 重新查询当前分类、搜索条件与页码下的摘要列表，并保持稳定选区 ID
      */
     void RefreshData();
 
@@ -131,6 +173,8 @@ private:
     /** 界面动作回调 */
     MainWindowActions actions_;
 
+    /** 当前激活的分类筛选标签 */
+    ClipCategoryTab activeTab_ = ClipCategoryTab::All;
     /** 当前页摘要缓存 */
     std::vector<core::ClipSummary> items_;
     /** 当前统计用量缓存 */

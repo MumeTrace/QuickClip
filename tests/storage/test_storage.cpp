@@ -191,6 +191,12 @@ QC_TEST(SearchEscapingAndPagination) {
     QC_ASSERT_EQ(static_cast<std::size_t>(2), page1.size());
     QC_ASSERT_EQ(static_cast<std::size_t>(1), page2.size());
 
+    // 验证分类标签过滤（全部 / 文本 / 图片 / 文件）
+    QC_ASSERT_EQ(static_cast<std::size_t>(3), storage.ListSummaries("", 10, 0, std::nullopt).size());
+    QC_ASSERT_EQ(static_cast<std::size_t>(3), storage.ListSummaries("", 10, 0, ClipKind::Text).size());
+    QC_ASSERT_EQ(static_cast<std::size_t>(0), storage.ListSummaries("", 10, 0, ClipKind::Image).size());
+    QC_ASSERT_EQ(static_cast<std::size_t>(0), storage.ListSummaries("", 10, 0, ClipKind::File).size());
+
     storage.Close();
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);

@@ -24,10 +24,60 @@ namespace quickclip::ui {
 
 namespace {
 
-/** 主窗口初始宽度（逻辑像素） */
-constexpr int kDefaultWindowWidth = 440;
-/** 主窗口初始高度（逻辑像素） */
-constexpr int kDefaultWindowHeight = 560;
+/** 主窗口初始客户区宽度（严格对齐剪贴板原型-总览.html 360x520 画幅） */
+constexpr int kDefaultWindowWidth = 360;
+/** 主窗口初始客户区高度（严格对齐剪贴板原型-总览.html 360x520 画幅） */
+constexpr int kDefaultWindowHeight = 520;
+
+/**
+ * @brief 按原型规范初始化 Dear ImGui 全局视觉基础样式（圆角、间距、滚动条与清爽浅色基底）
+ */
+void ApplyPrototypeBaseStyle() {
+    ImGui::StyleColorsLight();
+    ImGuiStyle& style = ImGui::GetStyle();
+
+    style.WindowPadding = ImVec2(10.0f, 10.0f);
+    style.FramePadding = ImVec2(10.0f, 6.0f);
+    style.CellPadding = ImVec2(6.0f, 4.0f);
+    style.ItemSpacing = ImVec2(8.0f, 8.0f);
+    style.ItemInnerSpacing = ImVec2(6.0f, 4.0f);
+    style.ScrollbarSize = 7.0f;
+    style.WindowBorderSize = 0.0f;
+    style.ChildBorderSize = 1.0f;
+    style.PopupBorderSize = 1.0f;
+    style.FrameBorderSize = 1.0f;
+
+    style.WindowRounding = 0.0f;
+    style.ChildRounding = 8.0f;
+    style.FrameRounding = 6.0f;
+    style.PopupRounding = 10.0f;
+    style.ScrollbarRounding = 4.0f;
+    style.GrabRounding = 4.0f;
+
+    ImVec4* colors = style.Colors;
+    colors[ImGuiCol_Text] = ImVec4(0.098f, 0.204f, 0.275f, 1.00f);          // #193446
+    colors[ImGuiCol_TextDisabled] = ImVec4(0.325f, 0.420f, 0.475f, 1.00f);  // #536B79
+    colors[ImGuiCol_WindowBg] = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);      // #FFFFFF
+    colors[ImGuiCol_ChildBg] = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);       // #FFFFFF
+    colors[ImGuiCol_PopupBg] = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);       // #FFFFFF
+    colors[ImGuiCol_Border] = ImVec4(0.863f, 0.894f, 0.906f, 1.00f);        // #DCE4E7
+    colors[ImGuiCol_FrameBg] = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);       // #FFFFFF
+    colors[ImGuiCol_FrameBgHovered] = ImVec4(0.957f, 0.973f, 0.988f, 1.00f);
+    colors[ImGuiCol_FrameBgActive] = ImVec4(0.925f, 0.957f, 0.996f, 1.00f);
+    colors[ImGuiCol_Button] = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);
+    colors[ImGuiCol_ButtonHovered] = ImVec4(0.933f, 0.961f, 0.996f, 1.00f);
+    colors[ImGuiCol_ButtonActive] = ImVec4(0.867f, 0.922f, 0.996f, 1.00f);
+    colors[ImGuiCol_Header] = ImVec4(0.918f, 0.953f, 1.000f, 1.00f);
+    colors[ImGuiCol_HeaderHovered] = ImVec4(0.949f, 0.973f, 1.000f, 1.00f);
+    colors[ImGuiCol_HeaderActive] = ImVec4(0.875f, 0.929f, 1.000f, 1.00f);
+    colors[ImGuiCol_CheckMark] = ImVec4(0.078f, 0.396f, 0.357f, 1.00f);     // #14655B
+    colors[ImGuiCol_ScrollbarBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+    colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.871f, 0.878f, 0.886f, 1.00f); // #DEE0E2
+    colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.70f, 0.74f, 0.78f, 1.00f);
+    colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.55f, 0.60f, 0.65f, 1.00f);
+    colors[ImGuiCol_Separator] = ImVec4(0.812f, 0.855f, 0.878f, 1.00f);     // #CFDAE0
+    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.063f, 0.161f, 0.216f, 0.40f);  // #10293766
+}
 
 }  // namespace
 
@@ -51,15 +101,20 @@ bool Dx11Window::Create(HINSTANCE instance, WindowCallbacks callbacks) {
         return false;
     }
 
+    const DWORD style = WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX;
+    const DWORD exStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    RECT rc{0, 0, kDefaultWindowWidth, kDefaultWindowHeight};
+    AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+
     hwnd_ = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        exStyle,
         app::SingleInstanceGuard::kMainWindowClassName,
         L"QuickClip 剪贴板历史",
-        WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX,
+        style,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        kDefaultWindowWidth,
-        kDefaultWindowHeight,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
         nullptr,
         nullptr,
         instance_,
@@ -81,7 +136,7 @@ bool Dx11Window::Create(HINSTANCE instance, WindowCallbacks callbacks) {
     // 禁用自动生成 imgui.ini，避免在程序目录写入配置
     io.IniFilename = nullptr;
 
-    ImGui::StyleColorsLight();
+    ApplyPrototypeBaseStyle();
     LoadFonts();
 
     if (!ImGui_ImplWin32_Init(hwnd_) || !ImGui_ImplDX11_Init(d3dDevice_, d3dDeviceContext_)) {
@@ -241,7 +296,18 @@ void Dx11Window::SetWindowSize(int width, int height) noexcept {
     if (hwnd_ == nullptr) {
         return;
     }
-    SetWindowPos(hwnd_, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
+    const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
+    RECT rc{0, 0, width, height};
+    AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+    SetWindowPos(
+        hwnd_,
+        nullptr,
+        0,
+        0,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     dirty_ = true;
 }
 

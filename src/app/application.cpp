@@ -15,13 +15,13 @@ namespace quickclip::app {
 
 namespace {
 
-/** 主剪贴板历史列表窗口默认尺寸 */
-constexpr int kClipboardWindowWidth = 440;
-constexpr int kClipboardWindowHeight = 560;
+/** 主剪贴板历史列表窗口默认客户区尺寸（严格对齐 prototype/剪贴板原型-总览.html 360x520） */
+constexpr int kClipboardWindowWidth = 360;
+constexpr int kClipboardWindowHeight = 520;
 
-/** 设置中心窗口默认尺寸（宽于 560px 阈值以展示左侧导航布局） */
-constexpr int kSettingsWindowWidth = 700;
-constexpr int kSettingsWindowHeight = 560;
+/** 设置中心窗口默认客户区尺寸（对齐 prototype/设置界面原型.html 宽窗布局，宽于 560px 阈值） */
+constexpr int kSettingsWindowWidth = 760;
+constexpr int kSettingsWindowHeight = 540;
 
 }  // namespace
 

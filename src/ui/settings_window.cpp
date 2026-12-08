@@ -1,6 +1,6 @@
 /**
  * @file settings_window.cpp
- * @brief QuickClip 原生 ImGui 设置中心视图控制器实现
+ * @brief QuickClip 原生 ImGui 设置中心视图控制器实现（严格还原设置界面原型.html 配色与卡片布局）
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -21,11 +21,28 @@ namespace quickclip::ui {
 
 namespace {
 
-/** 宽窄窗口导航切换阈值（严格对应第一阶段设计文档 2.2 节 560 px 规则） */
+/** 宽窄窗口导航切换阈值（严格对应原型 @media(max-width:560px) 规则） */
 constexpr float kNarrowLayoutThresholdPx = 560.0f;
 
 /** 1 MiB 常量 */
 constexpr std::uint64_t kOneMiB = 1024ULL * 1024ULL;
+
+/** 设置界面原型精确色板（来自 prototype/设置界面原型.html） */
+constexpr ImVec4 kPageBg = ImVec4(0.957f, 0.969f, 0.980f, 1.00f);          // #F4F7FA
+constexpr ImVec4 kCardBg = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);          // #FFFFFF
+constexpr ImVec4 kCardBorder = ImVec4(0.863f, 0.894f, 0.906f, 1.00f);      // #DCE4E7
+constexpr ImVec4 kHeaderBorder = ImVec4(0.812f, 0.855f, 0.878f, 1.00f);    // #CFDAE0
+constexpr ImVec4 kInputBorder = ImVec4(0.667f, 0.737f, 0.769f, 1.00f);     // #AABCC4
+constexpr ImVec4 kTextPrimary = ImVec4(0.098f, 0.204f, 0.275f, 1.00f);     // #193446
+constexpr ImVec4 kTextSub = ImVec4(0.325f, 0.420f, 0.475f, 1.00f);         // #536B79
+constexpr ImVec4 kNavActiveBg = ImVec4(0.839f, 0.929f, 0.914f, 1.00f);     // #D6EDE9
+constexpr ImVec4 kNavActiveText = ImVec4(0.027f, 0.345f, 0.306f, 1.00f);   // #07584E
+constexpr ImVec4 kPrimaryBtnBg = ImVec4(0.078f, 0.396f, 0.357f, 1.00f);    // #14655B
+constexpr ImVec4 kPrimaryBtnHover = ImVec4(0.059f, 0.329f, 0.298f, 1.00f);
+constexpr ImVec4 kPrimaryBtnActive = ImVec4(0.043f, 0.267f, 0.239f, 1.00f);
+constexpr ImVec4 kOutputTeal = ImVec4(0.094f, 0.369f, 0.333f, 1.00f);      // #185E55
+constexpr ImVec4 kDangerRed = ImVec4(0.569f, 0.184f, 0.208f, 1.00f);       // #912F35
+constexpr ImVec4 kWhite = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);
 
 /**
  * @brief 将字节数格式化为易读文本
@@ -45,6 +62,73 @@ std::string FormatBytesForSettings(std::uint64_t bytes) {
     return std::string(buf);
 }
 
+/**
+ * @brief 开启一张符合原型 article 样式的纯白圆角卡片（#FFFFFF + 1px #DCE4E7 + 10px 圆角 + 16px 内边距）
+ *
+ * @param id 卡片唯一标识
+ */
+void BeginArticleCard(const char* id) {
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kCardBg);
+    ImGui::PushStyleColor(ImGuiCol_Border, kCardBorder);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
+    ImGui::BeginChild(
+        id,
+        ImVec2(0.0f, 0.0f),
+        ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+}
+
+/**
+ * @brief 结束当前原型卡片并补足卡片间 12px 间距
+ */
+void EndArticleCard() {
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+}
+
+/**
+ * @brief 绘制原型 .primary 深青绿主按钮（#14655B 白字 6px 圆角）
+ *
+ * @param label 按钮文本
+ * @return true 按钮被点击
+ */
+bool DrawPrimaryButton(const char* label) {
+    ImGui::PushStyleColor(ImGuiCol_Button, kPrimaryBtnBg);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kPrimaryBtnHover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, kPrimaryBtnActive);
+    ImGui::PushStyleColor(ImGuiCol_Text, kWhite);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14.0f, 7.0f));
+    const bool clicked = ImGui::Button(label);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(4);
+    return clicked;
+}
+
+/**
+ * @brief 绘制原型普通白底描边按钮或 .danger 砖红字按钮
+ *
+ * @param label 按钮文本
+ * @param danger true 使用砖红文字 #912F35
+ * @return true 按钮被点击
+ */
+bool DrawOutlinedButton(const char* label, bool danger = false) {
+    ImGui::PushStyleColor(ImGuiCol_Button, kWhite);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.957f, 0.969f, 0.980f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.910f, 0.935f, 0.955f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_Border, kInputBorder);
+    ImGui::PushStyleColor(ImGuiCol_Text, danger ? kDangerRed : kTextPrimary);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 7.0f));
+    const bool clicked = ImGui::Button(label);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(5);
+    return clicked;
+}
+
 }  // namespace
 
 SettingsWindow::SettingsWindow(storage::SqliteStorage& storage, SettingsActions actions)
@@ -60,7 +144,6 @@ void SettingsWindow::SyncFromConfig(const core::AppConfig& config,
     strictMode_ = config.strictMode;
     primaryHotkeyIndex_ = (config.primaryHotkey == "Ctrl+Alt+V") ? 1 : 0;
 
-    // 拼接多行排除应用文本至编辑缓冲区
     std::string joined;
     for (std::size_t i = 0; i < config.excludedApps.size(); ++i) {
         if (i > 0) {
@@ -133,62 +216,86 @@ void SettingsWindow::Render() {
         ImGuiWindowFlags_NoCollapse |
         ImGuiWindowFlags_NoSavedSettings;
 
+    // 严格按设置界面原型.html 应用 #F4F7FA 淡灰青底色与统一输入边框
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, kPageBg);
+    ImGui::PushStyleColor(ImGuiCol_Text, kTextPrimary);
+    ImGui::PushStyleColor(ImGuiCol_Border, kInputBorder);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f, 16.0f));
     ImGui::Begin("QuickClipSettingsRoot", nullptr, kRootFlags);
 
-    // 1. 顶部常驻栏：返回按钮、标题、实时监听状态
-    if (ImGui::Button("<- 返回剪贴板")) {
+    // 1. 顶部常驻 Header（对齐原型 header：左侧 QuickClip / 设置中心 + 返回，右侧常驻监听状态）
+    if (DrawOutlinedButton("<- 返回剪贴板")) {
         if (actions_.onBackToClipboard) {
             actions_.onBackToClipboard();
         }
     }
-    ImGui::SameLine();
-    ImGui::TextUnformatted("QuickClip / 设置中心");
-    ImGui::SameLine();
+    ImGui::SameLine(0.0f, 12.0f);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(kTextPrimary, "QuickClip");
+    ImGui::SameLine(0.0f, 4.0f);
+    ImGui::TextColored(kTextSub, "/ 设置中心");
 
-    const char* statusText = paused_ ? "[已暂停记录]" : "[正在记录]";
+    const char* statusText = paused_ ? "已暂停 · 本地" : "正在记录 · 本地";
     const float statusWidth = ImGui::CalcTextSize(statusText).x;
     const float rightCursorX = ImGui::GetWindowContentRegionMax().x - statusWidth;
     if (rightCursorX > ImGui::GetCursorPosX() + 12.0f) {
+        ImGui::SameLine();
         ImGui::SetCursorPosX(rightCursorX);
+    } else {
+        ImGui::SameLine();
     }
-    ImGui::PushStyleColor(
-        ImGuiCol_Text,
-        paused_ ? ImVec4(0.75f, 0.35f, 0.05f, 1.0f) : ImVec4(0.06f, 0.45f, 0.38f, 1.0f));
-    ImGui::TextUnformatted(statusText);
-    ImGui::PopStyleColor();
+    ImGui::TextColored(paused_ ? ImVec4(0.75f, 0.35f, 0.05f, 1.0f) : kTextSub, "%s", statusText);
 
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    ImGui::PushStyleColor(ImGuiCol_Separator, kHeaderBorder);
     ImGui::Separator();
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
 
-    // 2. 响应式导航布局：宽度 <= 560px 时分类移至顶部，宽窗口采用左侧导航 + 右侧内容
+    // 2. 响应式导航布局：宽度 <= 560px 时顶部横向，宽窗时左侧 152px 导航 + 右侧卡片内容
     const float availableWidth = ImGui::GetContentRegionAvail().x;
     const bool isNarrow = availableWidth <= kNarrowLayoutThresholdPx;
 
-    auto drawTabButton = [this](const char* label, SettingsTab tab, float width) {
+    auto drawNavButton = [this](const char* label, SettingsTab tab, float width, bool centerAlign) {
         const bool selected = (activeTab_ == tab);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(centerAlign ? 0.5f : 0.0f, 0.5f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 8.0f));
+
         if (selected) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.84f, 0.93f, 0.91f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.03f, 0.35f, 0.30f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Button, kNavActiveBg);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kNavActiveBg);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, kNavActiveBg);
+            ImGui::PushStyleColor(ImGuiCol_Text, kNavActiveText);
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.89f, 0.93f, 0.94f, 0.65f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, kNavActiveBg);
+            ImGui::PushStyleColor(ImGuiCol_Text, kTextPrimary);
         }
-        if (ImGui::Button(label, ImVec2(width, 32.0f))) {
-            // 切换分类仅切视图，不重置页内表单草稿
+
+        if (ImGui::Button(label, ImVec2(width, 34.0f))) {
+            // 切换分类绝不重置当前页未应用的草稿配置
             activeTab_ = tab;
             feedbackMessage_.clear();
         }
-        if (selected) {
-            ImGui::PopStyleColor(2);
-        }
+        ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar(4);
     };
 
+    const float footerReserve = 26.0f;
     if (isNarrow) {
-        const float tabWidth = std::max(80.0f, (availableWidth - 16.0f) / 3.0f);
-        drawTabButton("存储与上限", SettingsTab::StorageAndLimits, tabWidth);
-        ImGui::SameLine();
-        drawTabButton("设置", SettingsTab::GeneralAndPrivacy, tabWidth);
-        ImGui::SameLine();
-        drawTabButton("关于", SettingsTab::About, tabWidth);
-        ImGui::Separator();
+        const float tabW = std::max(84.0f, (availableWidth - 16.0f) / 3.0f);
+        drawNavButton("存储与上限", SettingsTab::StorageAndLimits, tabW, true);
+        ImGui::SameLine(0.0f, 8.0f);
+        drawNavButton("设置", SettingsTab::GeneralAndPrivacy, tabW, true);
+        ImGui::SameLine(0.0f, 8.0f);
+        drawNavButton("关于", SettingsTab::About, tabW, true);
+        ImGui::Dummy(ImVec2(0.0f, 6.0f));
 
-        ImGui::BeginChild("SettingsContentNarrow", ImVec2(0.0f, -28.0f), false);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, kPageBg);
+        ImGui::BeginChild("SettingsBodyNarrow", ImVec2(0.0f, -footerReserve), false);
         if (activeTab_ == SettingsTab::StorageAndLimits) {
             RenderStorageTab();
         } else if (activeTab_ == SettingsTab::GeneralAndPrivacy) {
@@ -197,16 +304,18 @@ void SettingsWindow::Render() {
             RenderAboutTab();
         }
         ImGui::EndChild();
+        ImGui::PopStyleColor();
     } else {
-        ImGui::BeginChild("SettingsSidebar", ImVec2(148.0f, -28.0f), true);
-        drawTabButton("存储与上限", SettingsTab::StorageAndLimits, -1.0f);
-        drawTabButton("设置", SettingsTab::GeneralAndPrivacy, -1.0f);
-        drawTabButton("关于", SettingsTab::About, -1.0f);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, kPageBg);
+        ImGui::BeginChild("SettingsNavWide", ImVec2(152.0f, -footerReserve), false);
+        drawNavButton("存储与上限", SettingsTab::StorageAndLimits, -1.0f, false);
+        drawNavButton("设置", SettingsTab::GeneralAndPrivacy, -1.0f, false);
+        drawNavButton("关于", SettingsTab::About, -1.0f, false);
         ImGui::EndChild();
 
-        ImGui::SameLine();
+        ImGui::SameLine(0.0f, 20.0f);
 
-        ImGui::BeginChild("SettingsContentWide", ImVec2(0.0f, -28.0f), true);
+        ImGui::BeginChild("SettingsBodyWide", ImVec2(0.0f, -footerReserve), false);
         if (activeTab_ == SettingsTab::StorageAndLimits) {
             RenderStorageTab();
         } else if (activeTab_ == SettingsTab::GeneralAndPrivacy) {
@@ -215,18 +324,16 @@ void SettingsWindow::Render() {
             RenderAboutTab();
         }
         ImGui::EndChild();
+        ImGui::PopStyleColor();
     }
 
-    // 3. 底部统一状态反馈区
+    // 3. 底部反馈输出区（对应原型 output#msg）
     if (!feedbackMessage_.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.42f, 0.38f, 1.0f));
-        ImGui::TextUnformatted(feedbackMessage_.c_str());
-        ImGui::PopStyleColor();
+        ImGui::TextColored(kOutputTeal, "%s", feedbackMessage_.c_str());
     }
 
     RenderConfirmModal();
 
-    // Esc 在无确认框打开时返回剪贴板列表
     if (activeModal_ == ConfirmModalKind::None && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         if (actions_.onBackToClipboard) {
             actions_.onBackToClipboard();
@@ -234,14 +341,20 @@ void SettingsWindow::Render() {
     }
 
     ImGui::End();
+    ImGui::PopStyleVar(1);
+    ImGui::PopStyleColor(3);
 }
 
 void SettingsWindow::RenderStorageTab() {
-    ImGui::TextUnformatted("存储与上限");
-    ImGui::TextDisabled("管理保留的历史条数与本地缓存空间（按最旧的非置顶记录优先淘汰）。");
+    ImGui::TextColored(kTextPrimary, "存储与上限");
+    ImGui::TextColored(kTextSub, "管理保留的历史条数与本地缓存空间。");
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+    // 卡片 1：历史与缓存用量 + 15px 进度条（对应原型 meter）
+    BeginArticleCard("##card_usage");
+    ImGui::TextColored(kTextPrimary, "历史与缓存");
     ImGui::Spacing();
 
-    // 1. 历史与缓存当前用量展示
     const std::string usageLine =
         std::to_string(stats_.totalCount) + " 条历史 · " +
         std::to_string(stats_.pinnedCount) + " 条置顶 · " +
@@ -255,21 +368,27 @@ void SettingsWindow::RenderStorageTab() {
                                   0.0f,
                                   1.0f)
                             : 0.0f;
-    ImGui::ProgressBar(ratio, ImVec2(-1.0f, 18.0f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.890f, 0.922f, 0.933f, 1.00f));
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, kPrimaryBtnBg);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+    ImGui::ProgressBar(ratio, ImVec2(-1.0f, 15.0f), "");
+    ImGui::PopStyleVar(1);
+    ImGui::PopStyleColor(2);
+
+    ImGui::TextColored(kTextSub, "按最旧的非置顶记录优先清理；置顶记录不会被静默淘汰。");
     if (stats_.memoryFallbackMode) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.78f, 0.16f, 0.16f, 1.0f));
-        ImGui::TextUnformatted("当前处于内存临时降级模式（磁盘数据库异常，未覆盖原库）。");
-        ImGui::PopStyleColor();
+        ImGui::TextColored(kDangerRed, "当前处于内存临时降级模式（磁盘数据库异常，未覆盖原库）。");
     }
+    EndArticleCard();
 
-    ImGui::Spacing();
-    ImGui::Separator();
+    // 卡片 2：双限额表单与实时淘汰预估
+    BeginArticleCard("##card_limits");
+    ImGui::TextColored(kTextPrimary, "双限额设置");
     ImGui::Spacing();
 
-    // 2. 双限额配置与实时淘汰预估（输入时只预估，绝不直接清理）
-    ImGui::SetNextItemWidth(160.0f);
+    ImGui::SetNextItemWidth(140.0f);
     ImGui::InputInt("历史上限（条，1~100000）", &draftMaxCount_);
-    ImGui::SetNextItemWidth(160.0f);
+    ImGui::SetNextItemWidth(140.0f);
     ImGui::InputInt("缓存配额（MiB，1~65536）", &draftQuotaMiB_);
 
     const bool inputValid =
@@ -279,54 +398,55 @@ void SettingsWindow::RenderStorageTab() {
     bool canApply = false;
     std::string estimateText;
     if (!inputValid) {
-        estimateText = "请输入有效范围内的整数（条数 1~100000，配额 1~65536 MiB）。";
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.78f, 0.16f, 0.16f, 1.0f));
-        ImGui::TextWrapped("%s", estimateText.c_str());
-        ImGui::PopStyleColor();
+        estimateText = "请输入范围内的整数（条数 1~100000，配额 1~65536 MiB）。";
+        ImGui::TextColored(kDangerRed, "%s", estimateText.c_str());
     } else {
         const auto est = storage_.EstimateEvictionForLimits(
             static_cast<std::uint32_t>(draftMaxCount_),
             static_cast<std::uint64_t>(draftQuotaMiB_) * kOneMiB);
         if (!est.applicable) {
-            estimateText = "置顶记录已超过新上限，请提高限额或先取消部分置顶。";
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.78f, 0.16f, 0.16f, 1.0f));
-            ImGui::TextWrapped("%s", estimateText.c_str());
-            ImGui::PopStyleColor();
+            estimateText = "置顶记录已超过上限，请提高限额或先取消置顶。";
+            ImGui::TextColored(kDangerRed, "%s", estimateText.c_str());
         } else {
             canApply = true;
-            estimateText = "应用后预计淘汰 " + std::to_string(est.willEvictCount) + " 条非置顶记录。";
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.42f, 0.38f, 1.0f));
-            ImGui::TextWrapped("%s", estimateText.c_str());
-            ImGui::PopStyleColor();
+            estimateText = "应用后将淘汰 " + std::to_string(est.willEvictCount) + " 条非置顶记录。";
+            ImGui::TextColored(kOutputTeal, "%s", estimateText.c_str());
         }
     }
 
+    ImGui::Spacing();
     ImGui::BeginDisabled(!canApply);
-    if (ImGui::Button("应用上限")) {
+    if (DrawPrimaryButton("应用上限")) {
         pendingModal_ = ConfirmModalKind::ApplyLimits;
         modalTitle_ = "应用新上限？";
         modalDetail_ = estimateText + "\n取消则保留原配额与历史。";
     }
     ImGui::EndDisabled();
+    EndArticleCard();
 
+    // 卡片 3：清空历史
+    BeginArticleCard("##card_clear");
+    ImGui::TextColored(kTextPrimary, "清空历史");
     ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // 3. 清空历史区（默认保留置顶；勾选包含置顶后确认框文案明确提示）
-    ImGui::TextUnformatted("清空历史");
     ImGui::Checkbox("同时删除置顶记录", &clearIncludePinned_);
-    if (ImGui::Button("清空历史...")) {
+    ImGui::Spacing();
+    if (DrawOutlinedButton("清空历史…", true)) {
         pendingModal_ = ConfirmModalKind::ClearHistory;
-        modalTitle_ = "确认清空历史？";
+        modalTitle_ = "清空历史？";
         modalDetail_ = clearIncludePinned_
-                           ? "本次清空将【包含置顶记录】在内删除全部历史。不会修改当前系统剪贴板。"
-                           : "将删除全部非置顶历史（保留置顶记录）。不会修改当前系统剪贴板。";
+                           ? "包括置顶记录。不会修改当前系统剪贴板。"
+                           : "置顶记录将保留。不会修改当前系统剪贴板。";
     }
+    EndArticleCard();
 }
 
 void SettingsWindow::RenderGeneralTab() {
-    ImGui::TextUnformatted("记录与隐私");
+    ImGui::TextColored(kTextPrimary, "设置");
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+    // 卡片 1：记录与隐私
+    BeginArticleCard("##card_privacy");
+    ImGui::TextColored(kTextPrimary, "记录与隐私");
     ImGui::Spacing();
 
     if (ImGui::Checkbox("暂停记录", &paused_)) {
@@ -344,14 +464,15 @@ void SettingsWindow::RenderGeneralTab() {
     }
 
     ImGui::Spacing();
-    ImGui::TextUnformatted("排除应用（每行填写一个进程名，例如 KeePass.exe）");
+    ImGui::TextUnformatted("排除应用（每行一个进程名，例如：PasswordManager.exe）");
     ImGui::InputTextMultiline(
         "##excluded_apps",
         excludedAppsBuffer_.data(),
         excludedAppsBuffer_.size(),
-        ImVec2(-1.0f, 88.0f));
+        ImVec2(-1.0f, 84.0f));
 
-    if (ImGui::Button("保存排除应用列表")) {
+    ImGui::Spacing();
+    if (DrawPrimaryButton("保存排除应用")) {
         const auto parsed = ParseExcludedAppsMultiline(excludedAppsBuffer_.data());
         if (actions_.onSetExcludedApps) {
             actions_.onSetExcludedApps(parsed);
@@ -359,14 +480,22 @@ void SettingsWindow::RenderGeneralTab() {
         feedbackMessage_ = "已保存排除应用列表（共 " + std::to_string(parsed.size()) + " 项）。";
     }
 
-    ImGui::TextDisabled("说明：系统声明禁止历史的内容始终跳过；未标记密码可能与普通文本无异，不按位数猜测密码。");
-
     ImGui::Spacing();
-    ImGui::Separator();
+    ImGui::TextColored(kTextSub, "声明禁止历史的内容始终跳过。未标记的密码可能与普通文本无异，不按位数猜测密码。");
+    EndArticleCard();
+
+    // 卡片 2：界面壁纸（保留原型卡片结构，原生渲染与持久化按设计归属第六阶段）
+    BeginArticleCard("##card_wallpaper");
+    ImGui::TextColored(kTextPrimary, "界面壁纸");
+    ImGui::Spacing();
+    ImGui::TextColored(kTextSub, "两个窗口支持独立设置壁纸与裁剪预览；正式本地原生纹理渲染与持久化将在第六阶段启用。");
+    EndArticleCard();
+
+    // 卡片 3：唤出方式
+    BeginArticleCard("##card_hotkey");
+    ImGui::TextColored(kTextPrimary, "唤出方式");
     ImGui::Spacing();
 
-    // 唤出快捷键切换
-    ImGui::TextUnformatted("唤出方式");
     static constexpr const char* kHotkeyOptions[2] = {"Win+V", "Ctrl+Alt+V"};
     ImGui::SetNextItemWidth(180.0f);
     if (ImGui::Combo("首选快捷键", &primaryHotkeyIndex_, kHotkeyOptions, 2)) {
@@ -374,47 +503,41 @@ void SettingsWindow::RenderGeneralTab() {
             feedbackMessage_ = actions_.onChangePrimaryHotkey(kHotkeyOptions[primaryHotkeyIndex_]);
         }
     }
+
     const std::string activeLine = "当前生效热键：" + (activeHotkey_.empty() ? std::string("仅托盘入口") : activeHotkey_);
     ImGui::TextUnformatted(activeLine.c_str());
     if (!hotkeyNotice_.empty()) {
-        ImGui::TextWrapped("%s", hotkeyNotice_.c_str());
+        ImGui::TextColored(kTextSub, "%s", hotkeyNotice_.c_str());
     }
+    ImGui::TextColored(kTextSub, "系统冲突时自动启用精准接管或备用组合，并始终保留系统托盘入口。");
+    EndArticleCard();
 
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // 界面壁纸阶段占位说明（与第一阶段/第六阶段文档保持完全透明一致）
-    ImGui::TextUnformatted("界面壁纸");
-    ImGui::TextDisabled("双窗口独立壁纸、实时裁剪与原生渲染归属第六阶段（UI 美化），当前第二阶段聚焦纯文本核心与稳定交互。");
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    if (ImGui::Button("恢复默认设置...")) {
+    // 恢复默认设置按钮
+    if (DrawOutlinedButton("恢复默认设置…")) {
         pendingModal_ = ConfirmModalKind::ResetDefaults;
         modalTitle_ = "恢复默认设置？";
-        modalDetail_ = "将重置上限（500 条 / 256 MiB）、隐私配置和首选快捷键（Win+V），保留现有历史记录，不会找回已清除的条目。";
+        modalDetail_ = "保留历史，重置上限（500 条 / 256 MiB）、隐私配置和快捷键（Win+V）。";
     }
 }
 
 void SettingsWindow::RenderAboutTab() {
-    ImGui::TextUnformatted("QuickClip");
-    ImGui::TextDisabled("轻量级 Windows 本地剪贴板历史管理器（C++20 / Dear ImGui / DX11 / SQLite3）");
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
+    ImGui::TextColored(kTextPrimary, "关于");
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
 
-    ImGui::Text("软件版本：v%s（第二阶段：基础文本复制粘贴）", QUICKCLIP_VERSION_STRING);
-    ImGui::Text("数据库结构版本：v%d（SQLite3）", storage::kSupportedSchemaVersion);
+    BeginArticleCard("##card_about");
+    ImGui::TextColored(kTextPrimary, "QuickClip");
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Windows 本地剪贴板历史管理器");
+    ImGui::Text("软件版本 v%s · 数据结构 v%d（SQLite3）", QUICKCLIP_VERSION_STRING, storage::kSupportedSchemaVersion);
+    ImGui::Spacing();
     ImGui::TextWrapped("受管数据目录：%s", dataDirDisplay_.c_str());
     ImGui::TextWrapped("当前唤出方式：%s", activeHotkey_.empty() ? "仅系统托盘" : activeHotkey_.c_str());
     if (!hotkeyNotice_.empty()) {
-        ImGui::TextWrapped("热键状态：%s", hotkeyNotice_.c_str());
+        ImGui::TextColored(kTextSub, "热键状态：%s", hotkeyNotice_.c_str());
     }
     ImGui::Spacing();
-    ImGui::TextDisabled("历史数据与程序安装目录完全分离，严格遵守本地隐私过滤规则，不上传云端。");
+    ImGui::TextColored(kTextSub, "所有历史数据与缓存均保存在用户目录，与安装目录分离，不上传云端。");
+    EndArticleCard();
 }
 
 void SettingsWindow::RenderConfirmModal() {
@@ -424,37 +547,39 @@ void SettingsWindow::RenderConfirmModal() {
         ImGui::OpenPopup("QuickClipConfirmDialog");
     }
 
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.725f, 0.792f, 0.808f, 1.00f));  // #B9CACE
     if (ImGui::BeginPopupModal("QuickClipConfirmDialog", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(modalTitle_.c_str());
+        ImGui::TextColored(kTextPrimary, "%s", modalTitle_.c_str());
         ImGui::Separator();
+        ImGui::Spacing();
         ImGui::PushTextWrapPos(380.0f);
         ImGui::TextUnformatted(modalDetail_.c_str());
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
 
-        if (ImGui::Button("取消") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (DrawOutlinedButton("取消") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             activeModal_ = ConfirmModalKind::None;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("确认")) {
+        if (DrawPrimaryButton("确认")) {
             if (activeModal_ == ConfirmModalKind::ApplyLimits && actions_.onApplyLimits) {
                 std::uint64_t evicted = 0;
                 const std::uint64_t newBytes = static_cast<std::uint64_t>(draftQuotaMiB_) * kOneMiB;
                 if (actions_.onApplyLimits(static_cast<std::uint32_t>(draftMaxCount_), newBytes, evicted)) {
                     appliedQuotaBytes_ = newBytes;
-                    feedbackMessage_ = "上限已应用，共淘汰 " + std::to_string(evicted) + " 条非置顶记录。";
+                    feedbackMessage_ = "上限已应用（淘汰 " + std::to_string(evicted) + " 条非置顶记录）。";
                     dirty_ = true;
                 } else {
                     feedbackMessage_ = "应用失败：置顶记录已超过新上限。";
                 }
             } else if (activeModal_ == ConfirmModalKind::ClearHistory && actions_.onClearHistory) {
                 actions_.onClearHistory(clearIncludePinned_);
-                feedbackMessage_ = clearIncludePinned_ ? "已清空全部历史（含置顶）。" : "已清空非置顶历史（保留置顶）。";
+                feedbackMessage_ = clearIncludePinned_ ? "历史已清理（包含置顶）。" : "历史已清理（已保留置顶）。";
                 dirty_ = true;
             } else if (activeModal_ == ConfirmModalKind::ResetDefaults && actions_.onResetDefaults) {
                 actions_.onResetDefaults();
-                feedbackMessage_ = "已恢复默认设置，现有历史记录已保留。";
+                feedbackMessage_ = "已恢复默认设置。";
                 dirty_ = true;
             }
             activeModal_ = ConfirmModalKind::None;
@@ -464,6 +589,7 @@ void SettingsWindow::RenderConfirmModal() {
     } else if (activeModal_ != ConfirmModalKind::None) {
         activeModal_ = ConfirmModalKind::None;
     }
+    ImGui::PopStyleColor();
 }
 
 }  // namespace quickclip::ui
