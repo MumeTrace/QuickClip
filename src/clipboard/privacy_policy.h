@@ -1,12 +1,12 @@
 /**
  * @file privacy_policy.h
  * @brief 剪贴板敏感内容过滤与策略代次管理模块
- * @details 严格落实第一阶段设计文档 5.1 与第二阶段 4.1 隐私规则：
+ * @details 剪贴板捕获前置过滤与策略代次管理：
  *          1. 先判暂停、再判系统排除标记、再判来源进程，不拿前台窗口猜来源；
  *          2. ExcludeClipboardContentFromMonitorProcessing 或 CanIncludeInClipboardHistory==0
- *             以及标记损坏时一律整次跳过；禁止云同步标记不等同禁止本地历史；
- *          3. 暂停或清空历史时递增策略代次，在途后台任务提交前核对代次并及时取消；
- *          4. 跳过项仅累计原因码与计数，绝不落盘、不生成摘要、不记录正文。
+ *             以及标记损坏时整次跳过；禁止云同步标记不等同禁止本地历史；
+ *          3. 暂停或清空历史时递增策略代次，在途后台任务提交前核对代次并取消；
+ *          4. 跳过项仅累计原因码与计数，不落盘、不生成摘要、不记录正文。
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -50,7 +50,7 @@ struct PrivacyMarkerSnapshot {
 struct CapturePolicyContext {
     /** 系统隐私标记快照 */
     PrivacyMarkerSnapshot markers;
-    /** 剪贴板拥有者进程名（由 GetClipboardOwner 查得，未知时为空，绝不拿前台窗口猜测） */
+    /** 剪贴板拥有者进程名（由 GetClipboardOwner 查得，未知时为空，不用前台窗口猜测） */
     std::string ownerProcessName;
     /** 是否检测到进程内一次性自写抑制标记 */
     bool isSelfWrite = false;

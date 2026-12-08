@@ -237,7 +237,7 @@ void Win32ClipboardMonitor::Stop() {
         return;
     }
 
-    // 严格遵守退出顺序：先注销剪贴板监听，再取消在途重试定时器，最后销毁隐藏窗口
+    // 按顺序清理：注销剪贴板监听 -> 取消重试定时器 -> 销毁隐藏窗口
     if (listenerRegistered_) {
         RemoveClipboardFormatListener(hwnd_);
         listenerRegistered_ = false;
@@ -387,7 +387,7 @@ bool Win32ClipboardMonitor::TryCaptureSnapshot(DWORD expectedSeq) {
         return true;
     }
 
-    // 2. 格式优先级判定：第二阶段对文件与原生图片仅做识别并跳过，不误将其当普通文本
+    // 2. 格式优先级判定：当前版本对文件与原生图片仅做识别跳过，避免把文件列表当纯文本处理
     const bool hasFileDrop = (IsClipboardFormatAvailable(CF_HDROP) != FALSE);
     const bool hasNativeImage =
         (fmtPng_ != 0 && IsClipboardFormatAvailable(fmtPng_) != FALSE) ||
@@ -465,7 +465,7 @@ bool Win32ClipboardMonitor::TryCaptureSnapshot(DWORD expectedSeq) {
     }
 
     lastProcessedSeq_ = seqBefore;
-    // 剪贴板锁随作用域结束自动释放后再投递后台解码，绝不持锁跨线程处理
+    // 剪贴板锁随作用域结束释放后再投递后台解码，不持锁跨线程处理
     pipeline_.Enqueue(std::move(task));
     return true;
 }
@@ -725,7 +725,7 @@ PasteOutcome Win32ClipboardMonitor::WriteTextAndOptionallyPaste(std::string_view
         return PasteOutcome::CopiedOnly;
     }
 
-    // 4. 自动粘贴前严格检查目标窗口存活、前台切换与 UIPI 权限边界
+    // 4. 自动粘贴前检查目标窗口存活、前台切换与 UIPI 权限边界
     if (targetWindow == nullptr || !IsWindow(targetWindow) || IsWindowElevatedComparedToSelf(targetWindow)) {
         core::Logger::Instance().Log(core::LogLevel::Info, {"clipboard", "PASTE_DEGRADED_UIPI_OR_INVALID", -1, 1});
         return PasteOutcome::CopiedManualPasteRequired;
@@ -734,7 +734,7 @@ PasteOutcome Win32ClipboardMonitor::WriteTextAndOptionallyPaste(std::string_view
     SetForegroundWindow(targetWindow);
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
 
-    // 目标窗口若未成功获得焦点（例如已最小化、被抢占或被系统拦截），绝不向陌生窗口发送 Ctrl+V
+    // 目标窗口未成功获得焦点时（如已最小化或焦点被抢占），不向当前窗口发送 Ctrl+V
     if (GetForegroundWindow() != targetWindow) {
         core::Logger::Instance().Log(core::LogLevel::Info, {"clipboard", "PASTE_DEGRADED_FOCUS_MISMATCH", -1, 1});
         return PasteOutcome::CopiedManualPasteRequired;

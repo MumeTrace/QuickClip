@@ -24,13 +24,13 @@ namespace quickclip::ui {
 
 namespace {
 
-/** 主窗口初始客户区宽度（严格对齐剪贴板原型-总览.html 360x520 画幅） */
+/** 主窗口初始客户区宽度（逻辑像素） */
 constexpr int kDefaultWindowWidth = 360;
-/** 主窗口初始客户区高度（严格对齐剪贴板原型-总览.html 360x520 画幅） */
+/** 主窗口初始客户区高度（逻辑像素） */
 constexpr int kDefaultWindowHeight = 520;
 
 /**
- * @brief 按原型规范初始化 Dear ImGui 全局视觉基础样式（圆角、间距、滚动条与清爽浅色基底）
+ * @brief 初始化 Dear ImGui 全局基础视觉样式（圆角、间距、滚动条与浅色主题基底）
  */
 void ApplyPrototypeBaseStyle() {
     ImGui::StyleColorsLight();
@@ -340,7 +340,7 @@ LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return 0;
     }
 
-    // 跟踪输入法组合状态：未提交前 Enter 绝不触发粘贴
+    // 跟踪输入法组合状态，避免未提交前按 Enter 误触发粘贴
     if (msg == WM_IME_STARTCOMPOSITION) {
         imeComposing_ = true;
     } else if (msg == WM_IME_ENDCOMPOSITION) {

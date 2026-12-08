@@ -1,12 +1,11 @@
 /**
  * @file sqlite_storage.h
  * @brief QuickClip SQLite3 持久化存储与内存降级封装接口
- * @details 严格遵循 docs/数据库表设计/数据库ddl.sql 与数据库设计文档：
- *          - 表结构：clip、asset、clip_recent、clip_lookup，user_version = 1；
+ * @details 基于 clip/asset 表结构（user_version = 1）提供历史记录持久化能力：
  *          - 连接属性：PRAGMA foreign_keys=ON、有限 busy_timeout、WAL 模式；
- *          - 单写者短事务提交，摘要候选命中后核对实际正文再合并并保留置顶状态；
- *          - 自动按最旧非置顶项淘汰，置顶占满时拒绝新增且不静默删置顶；
- *          - 损坏库绝不覆盖，高于支持版本拒绝写入，极端异常支持内存临时模式。
+ *          - 单写者短事务提交，摘要命中后核对实际正文再合并并保留置顶状态；
+ *          - 按最旧非置顶项自动淘汰，置顶占满时拒绝新增且不静默删置顶；
+ *          - 损坏库不覆盖，高于支持版本拒绝写入，存储异常时支持切换内存临时模式。
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -96,7 +95,7 @@ public:
     void Open(const std::filesystem::path& dbPath);
 
     /**
-     * @brief 切换为纯内存临时模式（极端磁盘故障或数据库损坏后的兜底降级）
+     * @brief 切换为纯内存临时模式（磁盘故障或数据库损坏时的降级模式）
      */
     void EnableMemoryFallback();
 
@@ -115,7 +114,7 @@ public:
     /**
      * @brief 插入或去重合并一条 UTF-8 纯文本记录，并按配额自动淘汰最旧非置顶项
      *
-     * @param utf8Text 经过严格解码的 UTF-8 原文
+     * @param utf8Text 解码后的 UTF-8 原文
      * @param timestampMs UTC 毫秒时间戳
      * @param maxHistoryCount 条数上限
      * @param maxCacheBytes 总字节上限

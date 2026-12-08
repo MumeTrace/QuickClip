@@ -78,8 +78,7 @@ core::SkipReason PrivacyPolicy::Evaluate(const CapturePolicyContext& ctx) const 
     if (ctx.markers.hasIncludeHistoryFlag && ctx.markers.includeHistoryValue == 0U) {
         return core::SkipReason::SystemExcludeHistory;
     }
-    // 注意：ctx.markers.hasCloudUploadFlag / cloudUploadValue == 0 仅表示禁止云同步，
-    // 根据 Windows 格式规范与第一阶段设计文档 5.1，不等同于禁止本地历史记录。
+    // CanUploadClipboardContentToCloud == 0 仅表示禁止云同步，不等同于禁止本地历史记录
 
     // 4. 来源进程判定（禁止用前台窗口猜测来源；为空代表来源不明）
     const std::string normalizedOwner = core::ConfigManager::NormalizeProcessName(ctx.ownerProcessName);

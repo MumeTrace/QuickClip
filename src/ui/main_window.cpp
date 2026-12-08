@@ -1,6 +1,6 @@
 /**
  * @file main_window.cpp
- * @brief 第二阶段主剪贴板历史列表界面实现（严格还原剪贴板原型-总览.html 布局与视觉规范）
+ * @brief 剪贴板主历史列表界面实现
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -17,7 +17,7 @@ namespace quickclip::ui {
 
 namespace {
 
-/** 剪贴板原型品牌蓝（rgba(38, 111, 255, 1) -> #266FFF） */
+/** 主题蓝色（#266FFF）与卡片配色常量 */
 constexpr ImVec4 kBrandBlue = ImVec4(0.149f, 0.435f, 1.000f, 1.00f);
 constexpr ImVec4 kBrandBlueHover = ImVec4(0.925f, 0.957f, 1.000f, 1.00f);
 constexpr ImVec4 kBrandBlueSelectedBg = ImVec4(0.933f, 0.961f, 1.000f, 1.00f);
@@ -31,7 +31,7 @@ constexpr ImVec4 kPinBadgeText = ImVec4(0.027f, 0.345f, 0.306f, 1.00f);  // #075
 constexpr ImVec4 kDangerRed = ImVec4(0.569f, 0.184f, 0.208f, 1.00f);     // #912F35
 
 /**
- * @brief 将字节大小格式化为人类易读字符串（B / KiB / MiB）
+ * @brief 按 B / KiB / MiB 格式化字节大小用于界面显示
  *
  * @param bytes 字节数
  * @return 格式化后的文本
@@ -119,7 +119,7 @@ void MainWindow::RefreshData() {
         items_ = storage_.ListSummaries(query, kPageSize, pageIndex_ * kPageSize, kindFilter);
     }
 
-    // 严格按稳定记录 ID 校准选区：新记录到达时不抢走原选中项
+    // 按记录 ID 保持选区稳定，新记录到来时不抢走当前选择
     if (items_.empty()) {
         selectedClipId_ = 0;
     } else {
@@ -150,7 +150,7 @@ bool MainWindow::DrawSettingsGearButton() {
         dl->AddRectFilled(pos, maxPos, IM_COL32(238, 243, 250, 255), 5.0f);
     }
 
-    // 按原型 #101010 黑色齿轮图标进行矢量绘制（8 齿外环 + 中心镂空圆）
+    // 矢量绘制 8 齿齿轮图标（默认 #101010，悬浮高亮蓝）
     const ImVec2 center(pos.x + kButtonSize * 0.5f, pos.y + kButtonSize * 0.5f);
     const ImU32 gearColor = hovered ? IM_COL32(38, 111, 255, 255) : IM_COL32(16, 16, 16, 255);
 
@@ -176,7 +176,7 @@ bool MainWindow::DrawSettingsGearButton() {
 }
 
 void MainWindow::DrawCategoryTabs() {
-    // 严格对应原型 4 个等宽蓝色圆角按钮：全部 / 文本 / 图片 / 文件（高度 32px，圆角 4px，描边 #266FFF）
+    // 4 个等宽分类按钮：全部 / 文本 / 图片 / 文件（32px 高，4px 圆角，#266FFF 描边）
     static constexpr const char* kLabels[4] = {"全部", "文本", "图片", "文件"};
     static constexpr ClipCategoryTab kTabs[4] = {
         ClipCategoryTab::All,
@@ -225,7 +225,7 @@ void MainWindow::DrawCategoryTabs() {
 }
 
 void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& item) {
-    // 控件 ID 绑定稳定记录 ID，绝不绑定易变行号
+    // 控件 ID 绑定记录 ID，不绑定行号
     ImGui::PushID(static_cast<int>(item.id & 0x7FFFFFFFLL));
     ImGui::PushID(static_cast<int>((item.id >> 31) & 0x7FFFFFFFLL));
 
@@ -322,7 +322,7 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
     ImGui::PopStyleColor(5);
     ImGui::PopStyleVar(3);
 
-    // 卡片主体正文摘要区：严格按原始数据 TextUnformatted 绘制，单击直接写回粘贴
+    // 正文摘要区：使用 TextUnformatted 按原始文本绘制，单击写回并粘贴
     ImGui::Spacing();
     const ImVec2 bodyStart = ImGui::GetCursorScreenPos();
     const ImVec2 bodyAvail = ImGui::GetContentRegionAvail();
@@ -355,7 +355,7 @@ void MainWindow::CommitSelection(std::int64_t clipId, bool autoPaste) {
     const clipboard::PasteOutcome outcome = actions_.onCommitClip(clipId, autoPaste);
     switch (outcome) {
         case clipboard::PasteOutcome::WriteFailed:
-            // 写回失败严格保留窗口与选区，绝不发送粘贴键
+            // 写回失败时保留窗口和选区，不发送粘贴键
             statusBanner_ = "写回剪贴板失败（正被占用），已保留当前选择";
             break;
         case clipboard::PasteOutcome::CopiedOnly:
@@ -406,7 +406,7 @@ void MainWindow::HandleKeyboardNavigation(bool imeComposing) {
         return;
     }
 
-    // Esc 取消并隐藏窗口，绝不修改当前系统剪贴板
+    // Esc 隐藏窗口，不修改当前系统剪贴板
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         if (actions_.onHideWindow) {
             actions_.onHideWindow();
@@ -456,12 +456,12 @@ void MainWindow::Render(bool imeComposing) {
         ImGuiWindowFlags_NoCollapse |
         ImGuiWindowFlags_NoSavedSettings;
 
-    // 严格按剪贴板原型-总览.html 使用纯白画布底色与紧凑 6px 边距
+    // 主界面采用纯白背景与紧凑边距
     ImGui::PushStyleColor(ImGuiCol_WindowBg, kWhite);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 5.0f));
     ImGui::Begin("QuickClipMainRoot", nullptr, kRootFlags);
 
-    // 1. 顶部极简标题与右上角黑色齿轮设置按钮（对应原型 top: 5px, right: 3px, 24x24）
+    // 1. 顶栏状态指示与右上角齿轮设置按钮
     const bool paused = actions_.isPaused ? actions_.isPaused() : false;
     ImGui::AlignTextToFramePadding();
     const ImVec2 dotPos = ImGui::GetCursorScreenPos();
@@ -497,7 +497,7 @@ void MainWindow::Render(bool imeComposing) {
         }
     }
 
-    // 2. 顶部 4 个品牌蓝圆角分类标签（全部 / 文本 / 图片 / 文件，精确对齐原型第二行）
+    // 2. 顶部 4 个分类标签（全部 / 文本 / 图片 / 文件）
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2.0f);
     DrawCategoryTabs();
 

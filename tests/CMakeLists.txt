@@ -1,8 +1,8 @@
 # ==============================================================================
 # @file        CMakeLists.txt
 # @brief       QuickClip 单元测试构建与 CTest 注册配置
-# @details     按模块建立独立无窗口单元测试目标，覆盖第二阶段核心基础、文本编解码、
-#              SQLite 存储层、隐私策略与异步管线测试。
+# @details     按模块注册独立的无窗口单元测试目标，覆盖核心基础、文本编解码、
+#              SQLite 存储层、隐私策略与异步管线。
 # @author      MumeTrace
 # @date        2026-12-08
 # ==============================================================================
@@ -15,7 +15,7 @@ target_include_directories(test_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(test_core PRIVATE quickclip_ui)
 add_test(NAME quickclip.core COMMAND test_core)
 
-# 2. 文本模块严格解码、往返编码与摘要可视化单元测试（覆盖第二阶段 6.1 全部固定样本）
+# 2. 文本模块编解码、往返一致性与摘要可视化单元测试
 add_executable(test_text
     modules/text/test_text.cpp
 )

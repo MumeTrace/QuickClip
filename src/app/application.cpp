@@ -15,11 +15,11 @@ namespace quickclip::app {
 
 namespace {
 
-/** 主剪贴板历史列表窗口默认客户区尺寸（严格对齐 prototype/剪贴板原型-总览.html 360x520） */
+/** 主剪贴板历史列表窗口默认客户区尺寸（360x520） */
 constexpr int kClipboardWindowWidth = 360;
 constexpr int kClipboardWindowHeight = 520;
 
-/** 设置中心窗口默认客户区尺寸（对齐 prototype/设置界面原型.html 宽窗布局，宽于 560px 阈值） */
+/** 设置中心窗口默认客户区尺寸（宽窗布局，大于 560px 折叠阈值） */
 constexpr int kSettingsWindowWidth = 760;
 constexpr int kSettingsWindowHeight = 540;
 
@@ -195,7 +195,7 @@ void Application::Shutdown() noexcept {
     }
     shutdownDone_ = true;
 
-    // 严格按第二阶段 2.3 退出顺序收敛：
+    // 按依赖逆序清理：
     // 1. 停止剪贴板监听并取消在途重试定时器
     if (monitor_) {
         monitor_->Stop();
@@ -358,7 +358,7 @@ clipboard::PasteOutcome Application::CommitClip(std::int64_t clipId, bool autoPa
         monitor_->WriteTextAndOptionallyPaste(itemOpt->body, targetWindow, autoPaste);
 
     if (outcome == clipboard::PasteOutcome::WriteFailed && autoPaste) {
-        // 写回失败时重新显示窗口以保持选区与操作上下文（第一阶段 3.1）
+        // 写回失败时重新显示窗口以保持当前选区与上下文
         window_.ShowAndFocus();
     }
 

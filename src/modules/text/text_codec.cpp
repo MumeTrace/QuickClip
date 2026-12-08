@@ -1,6 +1,6 @@
 /**
  * @file text_codec.cpp
- * @brief 文本剪贴板严格解码、编码回填与摘要可视化实现
+ * @brief 文本剪贴板编解码、回填编码与摘要生成实现
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -56,7 +56,7 @@ void AppendUtf8CodePoint(std::uint32_t cp, std::string& out) {
 }
 
 /**
- * @brief 从 UTF-8 字节流当前位置严格解码一个 Unicode 标量值
+ * @brief 从 UTF-8 字节流当前位置解码一个 Unicode 标量值
  *
  * @param text 输入 UTF-8 视图
  * @param index 当前读取下标，成功时前移至下一码点起始处
@@ -167,7 +167,7 @@ TextDecodeResult TextCodec::DecodeUtf16Units(std::span<const char16_t> codeUnits
         return result;
     }
 
-    // 在缓冲区有效边界内定位首个 NUL 终止符；缺失终止符属于畸形输入，严格跳过
+    // 在缓冲区有效边界内查找首个 NUL 终止符，缺失终止符直接跳过
     std::size_t nulIndex = codeUnits.size();
     for (std::size_t i = 0; i < codeUnits.size(); ++i) {
         if (codeUnits[i] == u'\0') {
@@ -211,7 +211,7 @@ TextDecodeResult TextCodec::DecodeUtf16Units(std::span<const char16_t> codeUnits
                              static_cast<std::uint32_t>(low - 0xDC00U));
             ++i;
         } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
-            // 落单低代理项，严格跳过
+            // 落单低代理项，跳过
             result.skipReason = core::SkipReason::InvalidEncoding;
             return result;
         } else {
@@ -271,7 +271,7 @@ TextDecodeResult TextCodec::DecodeAnsiBuffer(std::span<const std::uint8_t> rawBy
     const char* srcPtr = reinterpret_cast<const char*>(rawBytes.data());
     const int srcLen = static_cast<int>(nulIndex);
 
-    // 启用 MB_ERR_INVALID_CHARS 严格校验旧式代码页字节序列，不猜 UTF-8
+    // 启用 MB_ERR_INVALID_CHARS 校验旧式代码页字节序列，不猜 UTF-8
     const int wideLen = MultiByteToWideChar(codePage, MB_ERR_INVALID_CHARS, srcPtr, srcLen, nullptr, 0);
     if (wideLen <= 0) {
         result.skipReason = core::SkipReason::InvalidEncoding;

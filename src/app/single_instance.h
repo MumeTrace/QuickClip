@@ -1,9 +1,8 @@
 /**
  * @file single_instance.h
  * @brief 当前用户范围单实例互斥与已有实例唤出模块
- * @details 严格落实需求文档第 4.7 节与第二阶段设计文档 2.3：
- *          通过命名互斥量（Local\QuickClip_SingleInstance_Mutex）保证同一用户会话
- *          仅运行一个监听实例；第二实例向已有窗口发送激活消息后优雅退出。
+ * @details 通过命名互斥量（Local\QuickClip_SingleInstance_Mutex）保证同一用户会话
+ *          仅运行一个监听实例；重复启动时向已有窗口发送激活消息后退出。
  * @author MumeTrace
  * @date 2026-12-08
  */

@@ -1,7 +1,7 @@
 /**
  * @file test_text.cpp
- * @brief 文本模块严格编解码、往返一致性与摘要可视化单元测试
- * @details 严格覆盖第二阶段设计文档 6.1 全部固定样本：
+ * @brief 文本模块编解码、往返一致性与摘要可视化单元测试
+ * @details 覆盖以下核心测试样本：
  *          繁简中文、代理对汉字 𠮷、组合音标、ZWJ 家庭 emoji、阿拉伯文、CRLF、
  *          首尾空白保留、空串拒收、孤立代理项、无终止符、旧式代码页、
  *          畸形输入后恢复及 1 MiB 上限边界校验。
@@ -92,7 +92,7 @@ QC_TEST(Phase2RequiredValidSamplesExactRoundTrip) {
     };
     AssertUtf16ExactRoundTrip(arabic);
 
-    // 6. CRLF 换行与首尾空格、制表符原样保留，绝不修剪或改换行
+    // 6. CRLF 换行与首尾空格、制表符原样保留，不修剪、不改换行
     const std::vector<char16_t> crlfAndSpaces = {
         u' ', u'\t', u'A', u'\r', u'\n', u'B', u'\r', u'\n', u'\t', u' ', u'\0'
     };
@@ -149,7 +149,7 @@ QC_TEST(MalformedUtf16RejectedAndNextItemStillSucceeds) {
 }
 
 /**
- * @brief 样本 10：旧式 CF_TEXT 指定代码页严格转换与非法字节跳过
+ * @brief 样本 10：旧式 CF_TEXT 指定代码页转换与非法字节跳过
  */
 QC_TEST(LegacyAnsiCodePageDecoding) {
     // GBK (CP936) 编码的“中文”：D6 D0 CE C4 00
@@ -164,7 +164,7 @@ QC_TEST(LegacyAnsiCodePageDecoding) {
     QC_ASSERT_FALSE(noNulRes.success);
     QC_ASSERT_EQ(SkipReason::InvalidEncoding, noNulRes.skipReason);
 
-    // 非法截断的 GBK 铅字节（0x81 独立出现无尾字节）拒绝，绝不盲猜 UTF-8
+    // 非法截断的 GBK 铅字节（0x81 独立出现无尾字节）拒绝，不猜 UTF-8
     const std::vector<std::uint8_t> brokenGbk = {0x81, 0x00};
     const auto brokenRes = TextCodec::DecodeAnsiBuffer(brokenGbk, 936);
     QC_ASSERT_FALSE(brokenRes.success);

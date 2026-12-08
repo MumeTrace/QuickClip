@@ -152,7 +152,7 @@ QC_TEST(HotkeyParserValidatesCombinations) {
 }
 
 /**
- * @brief 验证 Win+V 低级钩子精准匹配：仅拦截纯 Win+V 按下，绝不干扰其他 Win 组合键
+ * @brief 验证 Win+V 低级钩子匹配逻辑：仅拦截纯 Win+V 按下，不影响其他 Win 组合键
  */
 QC_TEST(WinVHookFilterPreciseMatching) {
     // 纯 Win+V 按下 -> 必须拦截

@@ -23,7 +23,7 @@ namespace quickclip::storage {
 namespace {
 
 /**
- * @brief 严格对应 docs/数据库表设计/数据库ddl.sql 的 v1 建表 DDL
+ * @brief v1 建表 DDL（clip / asset 表与相关索引）
  */
 constexpr const char* kSchemaV1Ddl = R"SQL(
 PRAGMA foreign_keys=ON;
@@ -162,7 +162,7 @@ void SqliteStorage::Open(const std::filesystem::path& dbPath) {
         InitializeSchemaLocked(handle, false);
         db_ = handle;
     } catch (...) {
-        // 打开或校验失败时关闭句柄，绝不覆盖原损坏数据库文件
+        // 打开或校验失败时关闭句柄，不覆盖原损坏数据库文件
         sqlite3_close_v2(handle);
         throw;
     }
@@ -231,7 +231,7 @@ void SqliteStorage::InitializeSchemaLocked(sqlite3* dbHandle, bool isMemoryDb) {
     }
 
     if (!isMemoryDb) {
-        // 2. 非内存库先执行轻量完整性校验，损坏数据库绝不覆盖
+        // 2. 非内存库先执行轻量完整性校验，损坏数据库不覆盖
         StatementGuard checkStmt;
         rc = sqlite3_prepare_v2(dbHandle, "PRAGMA quick_check(1);", -1, checkStmt.AddressOf(), nullptr);
         if (rc != SQLITE_OK) {
@@ -469,7 +469,7 @@ UpsertResult SqliteStorage::UpsertText(const std::string& utf8Text,
         }
 
         if (matchedId.has_value()) {
-            // 命中去重：仅更新最近复制时间戳，严格保留原置顶状态
+            // 命中去重：仅更新最近复制时间戳，保留原置顶状态
             StatementGuard updateStmt;
             int rc = sqlite3_prepare_v2(db_, "UPDATE clip SET last_ms=? WHERE id=?;", -1, updateStmt.AddressOf(), nullptr);
             if (rc != SQLITE_OK) {
@@ -488,7 +488,7 @@ UpsertResult SqliteStorage::UpsertText(const std::string& utf8Text,
             result.status = UpsertStatus::UpdatedDuplicate;
             result.clipId = *matchedId;
         } else {
-            // 2. 新记录插入前校验置顶配额是否已满，绝不静默删置顶
+            // 2. 新记录插入前校验置顶配额是否已满，不静默删置顶
             std::uint64_t totalCount = 0;
             std::uint64_t pinnedCount = 0;
             std::uint64_t totalBytes = 0;

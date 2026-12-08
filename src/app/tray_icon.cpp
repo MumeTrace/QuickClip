@@ -57,7 +57,7 @@ bool TrayIcon::Create(HWND ownerWindow, TrayCallbacks callbacks) {
     callbacks_ = std::move(callbacks);
     taskbarCreatedMsg_ = RegisterWindowMessageW(L"TaskbarCreated");
 
-    // 第二阶段先使用系统标准应用图标，第七阶段替换为定制多尺寸图标
+    // 暂用系统默认应用图标，后续替换为自定义多尺寸图标资源
     icon_ = LoadIconW(nullptr, IDI_APPLICATION);
     return AddNotifyIcon();
 }

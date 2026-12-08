@@ -73,7 +73,7 @@ QC_TEST(SchemaInitializationPersistenceAndStableOrdering) {
 }
 
 /**
- * @brief 验证去重更新时间并保留原置顶状态，以及上限淘汰策略（第五阶段 2.2 核心场景）
+ * @brief 验证去重更新时间并保留原置顶状态，以及最旧非置顶上限淘汰策略
  */
 QC_TEST(DeduplicationPreservesPinAndEvictsOldestUnpinned) {
     const auto dir = MakeUniqueTempDir("qc_storage_evict");
@@ -120,7 +120,7 @@ QC_TEST(DeduplicationPreservesPinAndEvictsOldestUnpinned) {
 }
 
 /**
- * @brief 验证置顶占满上限时拒绝新增且绝不静默删置顶；同时验证清空保留/包含置顶
+ * @brief 验证置顶占满上限时拒绝新增且不静默删置顶；同时验证清空保留/包含置顶
  */
 QC_TEST(PinnedQuotaFullProtectionAndClearHistory) {
     const auto dir = MakeUniqueTempDir("qc_storage_pinfull");

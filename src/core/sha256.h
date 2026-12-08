@@ -1,7 +1,7 @@
 /**
  * @file sha256.h
  * @brief RFC 6234 标准 SHA-256 哈希算法接口
- * @details 纯 C++20 零外部依赖实现，用于计算完整载荷的 32 字节摘要（clip.digest），
+ * @details 纯 C++20 实现，用于计算载荷的 32 字节摘要（clip.digest），
  *          支持流式分块更新与一次性缓冲区摘要计算。
  * @author MumeTrace
  * @date 2026-12-08

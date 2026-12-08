@@ -108,7 +108,7 @@ bool HotkeyManager::ShouldInterceptWinVPress(UINT vkCode,
     if (isInjected || !isKeyDown) {
         return false;
     }
-    // 严格仅匹配“仅按住 Win + V”，绝不干扰 Win+Shift+V、Ctrl+Win+V 或其他任何 Win 组合键
+    // 仅匹配“仅按住 Win + V”，不影响 Win+Shift+V、Ctrl+Win+V 或其他 Win 组合键
     return vkCode == 'V' && winDown && !ctrlDown && !altDown && !shiftDown;
 }
 
@@ -233,7 +233,7 @@ HotkeyRegistrationResult HotkeyManager::RegisterWithFallback(HWND hwnd,
         return result;
     }
 
-    // 4. 所有热键均冲突时优雅降级，保留托盘菜单入口
+    // 4. 所有热键均冲突时降级为仅保留托盘菜单入口
     result.registered = false;
     result.mode = HotkeyMode::None;
     result.statusNotice = "全局快捷键均冲突或被拦截，请通过系统托盘打开 QuickClip";

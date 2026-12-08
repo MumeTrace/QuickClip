@@ -1,12 +1,12 @@
 /**
  * @file win32_clipboard_monitor.h
  * @brief Win32 剪贴板隐藏消息窗口监听、文本写回与 UIPI 安全自动粘贴模块
- * @details 严格落实第二阶段设计文档 3.2、4.1 与 4.4：
+ * @details 剪贴板监听与回填模块：
  *          1. 使用 HWND_MESSAGE 隐藏窗口注册 AddClipboardFormatListener，退出时注销；
  *          2. OpenClipboard 失败以 15ms 定时器退避重试至多 5 次，新序列号到达即取消旧重试；
  *          3. 剪贴板锁内仅检查隐私标记、识别格式并拷贝独立快照，RAII 关闭后再交由后台线程解码；
  *          4. 回写文本时先分配可移动内存，附加进程内随机自写标记并核对序列号；
- *          5. 目标窗口消失、切换或受 UIPI 权限隔离时安全降级为“仅写回剪贴板，请手动粘贴”。
+ *          5. 目标窗口消失、切换或受 UIPI 权限隔离时降级为仅写回剪贴板，提示手动粘贴。
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -86,7 +86,7 @@ public:
      * @param utf8Text 待写回的完整 UTF-8 原文
      * @param targetWindow 唤出前记录的前台目标窗口句柄（可为 nullptr）
      * @param autoPaste true 尝试自动粘贴；false 仅复制写回
-     * @return PasteOutcome 写回与粘贴结果（绝不把发送失败或权限降级伪装成已粘贴）
+     * @return PasteOutcome 写回与粘贴结果（区分已发送粘贴与需手动粘贴）
      */
     PasteOutcome WriteTextAndOptionallyPaste(std::string_view utf8Text,
                                              HWND targetWindow,
@@ -103,7 +103,7 @@ public:
 private:
     /** OpenClipboard 重试定时器 ID */
     static constexpr UINT_PTR kRetryTimerId = 1001;
-    /** 每次重试退避间隔（毫秒，落在设计文档 10~20ms 范围内） */
+    /** 每次重试退避间隔（毫秒） */
     static constexpr UINT kRetryIntervalMs = 15;
     /** 单次序列号最大重试次数 */
     static constexpr int kMaxRetryCount = 5;

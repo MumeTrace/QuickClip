@@ -20,13 +20,13 @@ namespace quickclip::core {
 /** 32 字节 SHA-256 二进制摘要类型 */
 using Digest256 = std::array<std::uint8_t, 32>;
 
-/** 初始默认历史条数上限（详见第一阶段设计文档 4.3） */
+/** 默认历史条数上限 */
 inline constexpr std::uint32_t kDefaultMaxHistoryCount = 500;
 
-/** 初始默认总缓存上限：256 MiB */
+/** 默认总缓存上限：256 MiB */
 inline constexpr std::uint64_t kDefaultMaxCacheBytes = 256ULL * 1024ULL * 1024ULL;
 
-/** 初始默认单条文本字节上限：1 MiB（详见第一阶段设计文档 5.2） */
+/** 默认单条文本字节上限：1 MiB */
 inline constexpr std::uint64_t kDefaultMaxTextBytes = 1ULL * 1024ULL * 1024ULL;
 
 /** 初始默认单张图片字节上限：32 MiB */
@@ -39,14 +39,14 @@ inline constexpr std::uint64_t kDefaultMaxFileGroupBytes = 64ULL * 1024ULL * 102
 inline constexpr std::uint64_t kDefaultMaxQueueBytes = 8ULL * 1024ULL * 1024ULL;
 
 /**
- * @brief 剪贴板记录内容分类，与数据库 clip.kind 字段严格对应
+ * @brief 剪贴板记录内容分类，对应数据库 clip.kind 字段
  */
 enum class ClipKind {
     /** 纯文本记录 */
     Text = 0,
-    /** 无损原图记录（第三阶段实现落盘与预览） */
+    /** 图片记录 */
     Image = 1,
-    /** 文件与压缩包列表记录（第四阶段实现缓存与回填） */
+    /** 文件与压缩包列表记录 */
     File = 2
 };
 

@@ -79,7 +79,7 @@ target_include_directories(quickclip_sqlite3 PUBLIC
     "${SQLITE3_SOURCE_DIR}"
 )
 
-# 开启线程安全与默认外键约束，契合数据库设计文档要求
+# 开启线程安全与默认外键约束
 target_compile_definitions(quickclip_sqlite3 PUBLIC
     SQLITE_THREADSAFE=1
     SQLITE_DEFAULT_FOREIGN_KEYS=1

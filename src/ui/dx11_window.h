@@ -201,7 +201,7 @@ private:
     bool imguiInitialized_ = false;
     /** 窗口当前可见状态 */
     bool visible_ = false;
-    /** 输入法是否处于组合未提交态（此时 Enter 绝不触发粘贴） */
+    /** 输入法是否处于组合未提交态（组合期间 Enter 不触发粘贴） */
     bool imeComposing_ = false;
     /** 窗口尺寸变更待应用宽高 */
     UINT pendingResizeWidth_ = 0;

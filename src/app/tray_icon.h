@@ -1,9 +1,8 @@
 /**
  * @file tray_icon.h
  * @brief 基础系统托盘图标、气泡通知与右键菜单管理模块
- * @details 落实第二阶段设计文档 2.3、3.2 与 6.2：
- *          提供常驻托盘入口（打开剪贴板、设置、暂停/恢复记录、清空历史、退出）、
- *          启动/冲突气泡提示，并响应 Explorer 重启广播（TaskbarCreated）自动恢复托盘图标。
+ * @details 提供系统托盘入口（打开剪贴板、设置中心、暂停/恢复记录、清空历史、退出）、
+ *          气泡通知，并在 Explorer 重启（TaskbarCreated）后自动恢复托盘图标。
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -79,7 +78,7 @@ public:
     void UpdateTooltip(bool paused) noexcept;
 
     /**
-     * @brief 弹出系统托盘气泡通知（仅展示脱敏状态或热键冲突提示，绝不包含剪贴板正文）
+     * @brief 弹出系统托盘气泡通知（仅展示状态或热键冲突提示，不包含剪贴板正文）
      *
      * @param titleUtf8 气泡标题（UTF-8）
      * @param messageUtf8 气泡正文（UTF-8）

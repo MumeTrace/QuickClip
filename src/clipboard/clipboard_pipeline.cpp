@@ -201,7 +201,7 @@ void ClipboardPipeline::WorkerLoop() {
         try {
             ProcessTask(task);
         } catch (const core::QuickClipException& ex) {
-            // 后台工作线程顶层兜底捕获，记录原因码并防止线程异常终止
+            // 工作线程顶层异常捕获，记录原因码并避免线程异常终止
             core::Logger::Instance().Log(
                 core::LogLevel::Error,
                 {"pipeline", core::ErrorCodeToString(ex.Code()), -1, 1});
@@ -261,7 +261,7 @@ void ClipboardPipeline::ProcessTask(const TextCaptureTask& task) {
         }
     }
 
-    // 3. 在剪贴板锁外严格解码文本（不持有任何系统剪贴板句柄）
+    // 3. 在剪贴板锁外解码文本（不持有任何系统剪贴板句柄）
     modules::text::TextDecodeResult decoded;
     if (task.encoding == RawTextEncoding::Utf16) {
         decoded = modules::text::TextCodec::DecodeUtf16Buffer(task.rawBytes, maxTextBytes);
@@ -284,7 +284,7 @@ void ClipboardPipeline::ProcessTask(const TextCaptureTask& task) {
         return;
     }
 
-    // 5. 写入 SQLite 存储层（若遇极端磁盘/锁故障，交由上层或内存降级兜底）
+    // 5. 写入 SQLite 存储层（若遇磁盘/锁故障，降级为内存暂存）
     storage::UpsertResult upsertResult;
     try {
         upsertResult = storage_.UpsertText(

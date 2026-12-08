@@ -1,13 +1,13 @@
 /**
  * @file hotkey_manager.h
  * @brief 全局快捷键注册、Win+V 精准钩子接管与冲突降级管理模块
- * @details 严格落实需求文档与第二阶段设计文档 3.1 / 3.2：
+ * @details 全局热键注册与 Win+V 接管：
  *          1. 首选尝试 RegisterHotKey；当 Win+V 被 Windows 自带剪贴板历史占用时，
- *             自动启用轻量级 WH_KEYBOARD_LL 低级键盘钩子精准接管 Win+V；
- *          2. 钩子仅拦截“仅按住 Win + 按下 V”的单一组合，绝不吞掉单独 Win 键或
- *             Win+E / Win+D / Win+Shift+S 等任何其他系统快捷键；
- *          3. 若钩子安装亦失败，自动回退注册备用组合（Ctrl+Alt+V）并输出明确冲突提示，
- *             同时保留系统托盘入口始终可用。
+ *             安装 WH_KEYBOARD_LL 低级键盘钩子接管 Win+V；
+ *          2. 钩子仅拦截“仅按住 Win + 按下 V”的组合，不拦截单独 Win 键及
+ *             Win+E / Win+D / Win+Shift+S 等其他系统快捷键；
+ *          3. 若钩子安装失败，回退注册备用组合（Ctrl+Alt+V）并提示冲突原因，
+ *             同时保留系统托盘入口。
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -149,7 +149,7 @@ public:
 
 private:
     /**
-     * @brief 低级键盘钩子静态回调（仅做极轻量判断与 PostMessage，绝不阻塞）
+     * @brief 低级键盘钩子静态回调（仅做判断与 PostMessage，避免阻塞消息派发）
      */
     static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam);
 

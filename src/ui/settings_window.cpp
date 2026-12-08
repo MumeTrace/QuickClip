@@ -1,6 +1,6 @@
 /**
  * @file settings_window.cpp
- * @brief QuickClip 原生 ImGui 设置中心视图控制器实现（严格还原设置界面原型.html 配色与卡片布局）
+ * @brief QuickClip 原生 ImGui 设置中心视图控制器实现
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -21,13 +21,13 @@ namespace quickclip::ui {
 
 namespace {
 
-/** 宽窄窗口导航切换阈值（严格对应原型 @media(max-width:560px) 规则） */
+/** 宽窄窗口导航折叠阈值（<= 560px 时切为顶部横向导航） */
 constexpr float kNarrowLayoutThresholdPx = 560.0f;
 
 /** 1 MiB 常量 */
 constexpr std::uint64_t kOneMiB = 1024ULL * 1024ULL;
 
-/** 设置界面原型精确色板（来自 prototype/设置界面原型.html） */
+/** 设置界面配色常量 */
 constexpr ImVec4 kPageBg = ImVec4(0.957f, 0.969f, 0.980f, 1.00f);          // #F4F7FA
 constexpr ImVec4 kCardBg = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);          // #FFFFFF
 constexpr ImVec4 kCardBorder = ImVec4(0.863f, 0.894f, 0.906f, 1.00f);      // #DCE4E7
@@ -45,7 +45,7 @@ constexpr ImVec4 kDangerRed = ImVec4(0.569f, 0.184f, 0.208f, 1.00f);       // #9
 constexpr ImVec4 kWhite = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);
 
 /**
- * @brief 将字节数格式化为易读文本
+ * @brief 按 B / KiB / MiB 格式化字节大小用于设置页展示
  *
  * @param bytes 字节数
  * @return 格式化后的文本
@@ -63,7 +63,7 @@ std::string FormatBytesForSettings(std::uint64_t bytes) {
 }
 
 /**
- * @brief 开启一张符合原型 article 样式的纯白圆角卡片（#FFFFFF + 1px #DCE4E7 + 10px 圆角 + 16px 内边距）
+ * @brief 开启白色圆角内容卡片（#FFFFFF，1px #DCE4E7 边框，10px 圆角）
  *
  * @param id 卡片唯一标识
  */
@@ -80,7 +80,7 @@ void BeginArticleCard(const char* id) {
 }
 
 /**
- * @brief 结束当前原型卡片并补足卡片间 12px 间距
+ * @brief 结束当前卡片并添加底部间距
  */
 void EndArticleCard() {
     ImGui::EndChild();
@@ -90,7 +90,7 @@ void EndArticleCard() {
 }
 
 /**
- * @brief 绘制原型 .primary 深青绿主按钮（#14655B 白字 6px 圆角）
+ * @brief 绘制青绿色主操作按钮（#14655B 白字，6px 圆角）
  *
  * @param label 按钮文本
  * @return true 按钮被点击
@@ -109,7 +109,7 @@ bool DrawPrimaryButton(const char* label) {
 }
 
 /**
- * @brief 绘制原型普通白底描边按钮或 .danger 砖红字按钮
+ * @brief 绘制白底描边按钮（danger 为 true 时使用砖红文字 #912F35）
  *
  * @param label 按钮文本
  * @param danger true 使用砖红文字 #912F35
@@ -216,14 +216,14 @@ void SettingsWindow::Render() {
         ImGuiWindowFlags_NoCollapse |
         ImGuiWindowFlags_NoSavedSettings;
 
-    // 严格按设置界面原型.html 应用 #F4F7FA 淡灰青底色与统一输入边框
+    // 设置页使用浅灰青底色（#F4F7FA）与统一的输入控件边框
     ImGui::PushStyleColor(ImGuiCol_WindowBg, kPageBg);
     ImGui::PushStyleColor(ImGuiCol_Text, kTextPrimary);
     ImGui::PushStyleColor(ImGuiCol_Border, kInputBorder);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f, 16.0f));
     ImGui::Begin("QuickClipSettingsRoot", nullptr, kRootFlags);
 
-    // 1. 顶部常驻 Header（对齐原型 header：左侧 QuickClip / 设置中心 + 返回，右侧常驻监听状态）
+    // 1. 顶部常驻栏：返回按钮、页面标题与当前监听状态
     if (DrawOutlinedButton("<- 返回剪贴板")) {
         if (actions_.onBackToClipboard) {
             actions_.onBackToClipboard();
@@ -276,7 +276,7 @@ void SettingsWindow::Render() {
         }
 
         if (ImGui::Button(label, ImVec2(width, 34.0f))) {
-            // 切换分类绝不重置当前页未应用的草稿配置
+            // 切换分类仅切换视图，保留页内未应用的草稿
             activeTab_ = tab;
             feedbackMessage_.clear();
         }
@@ -327,7 +327,7 @@ void SettingsWindow::Render() {
         ImGui::PopStyleColor();
     }
 
-    // 3. 底部反馈输出区（对应原型 output#msg）
+    // 3. 底部操作反馈区
     if (!feedbackMessage_.empty()) {
         ImGui::TextColored(kOutputTeal, "%s", feedbackMessage_.c_str());
     }
@@ -350,7 +350,7 @@ void SettingsWindow::RenderStorageTab() {
     ImGui::TextColored(kTextSub, "管理保留的历史条数与本地缓存空间。");
     ImGui::Dummy(ImVec2(0.0f, 6.0f));
 
-    // 卡片 1：历史与缓存用量 + 15px 进度条（对应原型 meter）
+    // 卡片 1：历史与缓存用量及配额进度条
     BeginArticleCard("##card_usage");
     ImGui::TextColored(kTextPrimary, "历史与缓存");
     ImGui::Spacing();
@@ -484,7 +484,7 @@ void SettingsWindow::RenderGeneralTab() {
     ImGui::TextColored(kTextSub, "声明禁止历史的内容始终跳过。未标记的密码可能与普通文本无异，不按位数猜测密码。");
     EndArticleCard();
 
-    // 卡片 2：界面壁纸（保留原型卡片结构，原生渲染与持久化按设计归属第六阶段）
+    // 卡片 2：界面壁纸占位卡片（原生壁纸渲染在后续版本实现）
     BeginArticleCard("##card_wallpaper");
     ImGui::TextColored(kTextPrimary, "界面壁纸");
     ImGui::Spacing();

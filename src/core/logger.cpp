@@ -55,7 +55,7 @@ void Logger::Log(LogLevel level, const MetricLogEvent& event) {
     gmtime_r(&nowTime, &utcTm);
 #endif
 
-    // 严格仅序列化时间戳、级别、模块、原因码、耗时和计数，绝不输出敏感正文或哈希
+    // 仅序列化时间戳、级别、模块、原因码、耗时和计数，不输出正文或哈希
     std::ostringstream oss;
     oss << std::put_time(&utcTm, "%Y-%m-%dT%H:%M:%S")
         << '.' << std::setw(3) << std::setfill('0') << nowMs.count() << "Z"

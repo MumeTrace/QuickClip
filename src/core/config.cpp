@@ -52,7 +52,7 @@ std::filesystem::path ConfigManager::ResolveDefaultDataDir() {
         return baseDir / L"QuickClip";
     }
 #endif
-    // 兜底：若 Shell 接口不可用，尝试读取 APPDATA 环境变量或临时目录
+    // Shell 接口不可用时，回退读取 APPDATA 环境变量或系统临时目录
 #ifdef _WIN32
     char* envAppData = nullptr;
     std::size_t envLen = 0;
