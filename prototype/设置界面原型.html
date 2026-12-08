@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>设置 · QuickClip</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f7fa;color:#193446;font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}header,main,footer{max-width:940px;margin:auto;padding:18px 24px}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #cfdae0}strong{letter-spacing:.04em}small,.sub{color:#536b79}main{display:grid;grid-template-columns:152px minmax(0,1fr);gap:24px}nav button{display:block;text-align:left;width:100%;margin:4px 0;border:0;background:transparent}nav [aria-current=true]{background:#d6ede9;color:#07584e;font-weight:bold}button,input,textarea,select{font:inherit;color:inherit;padding:7px 10px;border:1px solid #aabcc4;border-radius:6px;background:white}button{cursor:pointer}button:focus-visible,:focus-visible{outline:3px solid #267fa9}h1{font-size:24px;margin:0}h2{font-size:16px;margin:0 0 8px}article{background:white;border:1px solid #dce4e7;border-radius:10px;padding:16px;margin:12px 0}label{display:block;margin:8px 0}input[type=number]{width:7em}textarea{width:100%}meter{width:100%;height:15px}.primary{background:#14655b;color:white;border:0}.danger{color:#912f35}footer{padding-top:0}output{display:block;color:#185e55;min-height:1.5em}dialog{border:1px solid #b9cace;border-radius:10px;max-width:min(92vw,440px)}dialog::backdrop{background:#10293766}@media(max-width:560px){main{display:block;padding:12px}nav{display:flex}nav button{text-align:center}header{padding:12px}}
+</style>
+<header><strong>QuickClip <small>/ 设置中心</small></strong><small id="state">正在记录 · 模拟</small></header>
+<main><nav aria-label="设置分类"><button aria-current="true">存储与上限</button><button>设置</button><button>关于</button></nav><div>
+<section><h1>存储与上限</h1><p class="sub">管理保留的历史条数与本地缓存空间。</p><article><h2>历史与缓存</h2><b id="usage"></b><meter id="meter" min="0"></meter><small>示例数据，按最旧的非置顶记录优先清理。</small></article>
+<form id="limits"><label>历史上限（条） <input id="count" type="number" min="1" max="100000" required value="500"></label><label>缓存配额（MiB） <input id="quota" type="number" min="1" max="65536" required value="256"></label><output id="estimate"></output><button class="primary">应用上限</button></form><article><h2>清空历史</h2><label><input type="checkbox" id="pins"> 同时删除置顶记录</label><button id="clear" class="danger">清空历史…</button></article></section>
+<section hidden><h1>设置</h1><article><h2>记录与隐私</h2><label><input id="pause" type="checkbox"> 暂停记录</label><label><input id="strict" type="checkbox"> 严格模式：跳过来源不明的复制</label><label>排除应用（每行一个进程名）<textarea id="apps" placeholder="例如：PasswordManager.exe"></textarea></label><small>声明禁止历史的内容始终跳过。未标记的密码可能与普通文本无异，不按位数猜测密码。</small></article>
+<article id="walls"><h2>界面壁纸</h2><p>两个窗口独立设置。先选目标，再选图；调整时只改变预览。</p>
+<label>目标界面 <select id="surface"><option value="settings">设置界面</option><option value="clip">剪贴板界面</option></select></label>
+<label>本地图片 <input id="picture" type="file" accept="image/jpeg,image/png,image/webp"></label><small>PNG、JPEG 或 WebP，最大 12 MiB。不上传图片。</small>
+<label>缩放 <input id="zoom" type="range" min="1" max="4" step=".05" value="1"></label><label>水平位置 <input id="panX" type="range" value="50"></label><label>垂直位置 <input id="panY" type="range" value="50"></label>
+<figure style="margin:12px 0"><div id="scene" style="position:relative;max-width:440px"><canvas id="crop" aria-label="壁纸裁剪预览" style="width:100%;display:block;border-radius:8px"></canvas><b id="caption" style="position:absolute;left:8%;top:8%;background:#fffffff0;color:#193446;padding:4px 10px;border-radius:5px;pointer-events:none"></b></div><figcaption>预览 · 文字为界面示意，不会写入壁纸。</figcaption></figure>
+<button id="applyWall" class="primary">应用壁纸</button> <button id="undoWall">取消调整</button> <button id="removeWall">恢复此界面默认背景</button><output id="wallMsg" role="status"></output></article><article><h2>唤出方式</h2><label>首选快捷键 <select id="key"><option>Win+V</option><option>Ctrl+Alt+V</option></select></label><small>系统冲突时保留托盘入口，可改用备用组合。</small></article><button id="reset">恢复默认设置…</button></section>
+<section hidden><h1>关于</h1><article><h2>QuickClip</h2><p>Windows 本地剪贴板历史管理器</p><p>设置原型 v1.0.1 · 数据结构 v1</p><small>本页只操作演示数据，不监听系统剪贴板，不注册快捷键。刷新后恢复初始状态。</small></article></section>
+<output id="msg" role="status"></output></div></main>
+<dialog id="dlg"><h2 id="title"></h2><p id="detail"></p><button id="cancel" autofocus>取消</button> <button id="yes" class="primary">确认</button></dialog>
+<script>
+const $=id=>document.getElementById(id), tabs=[...document.querySelectorAll('nav button')], pages=[...document.querySelectorAll('section')];let rows=Array.from({length:24},(_,i)=>({pin:i>=21,size:i%4})),cap=256,action;
+tabs.forEach((b,i)=>b.onclick=()=>{tabs.forEach((t,j)=>{t.setAttribute('aria-current',String(i===j));pages[j].hidden=i!==j});$('msg').textContent=''});
+const sum=r=>r.reduce((s,x)=>s+x.size,0);
+function plan(){let a=rows.slice();while(a.length>+$('count').value||sum(a)>+$('quota').value){let i=a.findIndex(x=>!x.pin);if(i<0)return null;a.splice(i,1)}return a}
+function draw(){let n=sum(rows);$('usage').textContent=rows.length+' 条历史 · '+rows.filter(x=>x.pin).length+' 条置顶 · '+n+' / '+cap+' MiB';$('meter').max=cap;$('meter').value=n;let valid=$('limits').checkValidity(),a=valid?plan():null;$('estimate').textContent=!valid?'请输入范围内的整数。':a?'应用后将淘汰 '+(rows.length-a.length)+' 条非置顶记录。':'置顶记录已超过上限，请提高限额或先取消置顶。'}
+function confirmOp(title,text,fn){$('title').textContent=title;$('detail').textContent=text;action=fn;$('dlg').showModal()}
+$('cancel').onclick=()=>$('dlg').close();$('yes').onclick=()=>{$('dlg').close();action();draw()};$('limits').oninput=draw;$('limits').onsubmit=e=>{e.preventDefault();let a=plan();if(!a)return;confirmOp('应用新上限？',$('estimate').textContent,()=>{rows=a;cap=+$('quota').value;$('msg').textContent='上限已应用。'})};
+$('clear').onclick=()=>{let all=$('pins').checked;confirmOp('清空历史？',all?'包括置顶记录。':'置顶记录将保留。',()=>{rows=rows.filter(x=>!all&&x.pin);$('msg').textContent='历史已清理。'})};function status(){$('state').textContent=($('pause').checked?'已暂停':'正在记录')+' · 模拟'}$('pause').onchange=status;
+$('reset').onclick=()=>confirmOp('恢复默认设置？','保留历史，重置上限、隐私配置和快捷键。',()=>{$('count').value=500;$('quota').value=cap=256;['pause','strict','pins'].forEach(k=>$(k).checked=false);$('apps').value='';$('key').selectedIndex=0;status();$('msg').textContent='已恢复默认设置。'});draw();
+</script><script>
+(()=>{const applied={settings:null,clip:null};let draft=null,epoch=0;
+const target=()=>$('surface').value,canvas=$('crop'),ctx=canvas.getContext('2d');
+function render(){const clip=target()==='clip';canvas.width=clip?360:800;canvas.height=clip?520:480;
+$('scene').style.maxWidth=clip?'220px':'440px';$('caption').textContent=clip?'剪贴板 · 历史列表':'QuickClip / 设置中心';
+ctx.fillStyle='#e5eff0';ctx.fillRect(0,0,canvas.width,canvas.height);
+if(draft){let im=draft.img,k=Math.max(canvas.width/im.width,canvas.height/im.height)*Number($('zoom').value),w=canvas.width/k,h=canvas.height/k;ctx.drawImage(im,(im.width-w)*$('panX').value/100,(im.height-h)*$('panY').value/100,w,h,0,0,canvas.width,canvas.height)}
+$('applyWall').disabled=!draft}
+function loadSaved(){++epoch;draft=applied[target()];$('picture').value='';['zoom','panX','panY'].forEach((k,i)=>$(k).value=draft?draft.pos[i]:[1,50,50][i]);$('wallMsg').textContent='';render()}
+$('surface').onchange=loadSaved;$('undoWall').onclick=loadSaved;
+$('picture').onchange=async()=>{const f=$('picture').files[0],token=++epoch;if(!f)return;if(f.size>12*1024*1024||!['image/png','image/jpeg','image/webp'].includes(f.type)){loadSaved();$('wallMsg').textContent='请选择 12 MiB 以内的 PNG、JPEG 或 WebP。';return}const url=URL.createObjectURL(f),im=new Image();try{im.src=url;await im.decode();if(token!==epoch)return;draft={img:im};$('zoom').value=1;$('panX').value=$('panY').value=50;render();$('wallMsg').textContent='预览就绪，尚未应用。'}catch{if(token===epoch){loadSaved();$('wallMsg').textContent='图片读取失败，已保留原背景。'}}finally{URL.revokeObjectURL(url)}};
+['zoom','panX','panY'].forEach(k=>$(k).oninput=render);
+function paint(url){if(target()==='settings'){document.body.style.backgroundImage=url?'url('+url+')':'';document.body.style.backgroundSize='cover';document.body.style.backgroundPosition='center';document.body.style.backgroundAttachment='fixed';document.querySelector('nav').style.background=url?'#fffffff0':'';document.querySelector('main>div').style.background=url?'#f4f7faf2':'';document.querySelector('header').style.background=url?'#fffffff0':''}else if(parent!==window){parent.postMessage({qc:'clip-wall',url},'*')}}
+$('applyWall').onclick=()=>{if(!draft)return;applied[target()]={img:draft.img,pos:['zoom','panX','panY'].map(k=>$(k).value)};paint(canvas.toDataURL('image/jpeg',.9));$('wallMsg').textContent=target()==='clip'&&parent===window?'已应用到本页剪贴板示意；在总览中操作可同步查看主界面。':'壁纸已应用。'};
+$('removeWall').onclick=()=>{applied[target()]=null;paint('');loadSaved();$('wallMsg').textContent='已恢复此界面的默认背景。'};loadSaved()})();
+</script></html>
