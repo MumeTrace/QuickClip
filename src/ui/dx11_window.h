@@ -118,6 +118,21 @@ public:
      */
     void NotifyDataChanged() noexcept;
 
+    /**
+     * @brief 动态调整主窗口尺寸并确保不超出当前显示器工作区（切换历史/设置视图时调用）
+     *
+     * @param width 目标窗口总宽度（像素）
+     * @param height 目标窗口总高度（像素）
+     */
+    void SetWindowSize(int width, int height) noexcept;
+
+    /**
+     * @brief 更新窗口标题栏文本
+     *
+     * @param title 宽字符标题
+     */
+    void SetTitle(const wchar_t* title) noexcept;
+
 private:
     /**
      * @brief 静态窗口过程转发入口

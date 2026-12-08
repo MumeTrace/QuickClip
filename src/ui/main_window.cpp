@@ -215,6 +215,12 @@ void MainWindow::Render(bool imeComposing) {
         clearIncludePinned_ = false;
         openClearModalRequested_ = true;
     }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("设置")) {
+        if (actions_.onOpenSettings) {
+            actions_.onOpenSettings();
+        }
+    }
 
     if (focusSearchNextFrame_) {
         ImGui::SetKeyboardFocusHere();

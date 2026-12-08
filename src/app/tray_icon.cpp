@@ -1,6 +1,6 @@
 /**
  * @file tray_icon.cpp
- * @brief 基础系统托盘图标与右键菜单管理实现
+ * @brief 基础系统托盘图标、气泡通知与右键菜单管理实现
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -8,6 +8,7 @@
 #include "app/tray_icon.h"
 
 #include <cwchar>
+#include <string>
 
 namespace quickclip::app {
 
@@ -18,9 +19,31 @@ constexpr UINT kTrayIconId = 1;
 
 /** 托盘右键菜单命令 ID 定义 */
 constexpr UINT kCmdOpen = 2001;
-constexpr UINT kCmdTogglePause = 2002;
-constexpr UINT kCmdClearUnpinned = 2003;
-constexpr UINT kCmdExit = 2004;
+constexpr UINT kCmdSettings = 2002;
+constexpr UINT kCmdTogglePause = 2003;
+constexpr UINT kCmdClearUnpinned = 2004;
+constexpr UINT kCmdExit = 2005;
+
+/**
+ * @brief 将 UTF-8 短文案转换为 Win32 宽字符串（仅用于托盘气泡提示）
+ *
+ * @param utf8 UTF-8 文本视图
+ * @return std::wstring 宽字符串
+ */
+std::wstring Utf8ToWide(std::string_view utf8) {
+    if (utf8.empty()) {
+        return {};
+    }
+    const int needed = MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) {
+        return {};
+    }
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), needed);
+    return wide;
+}
 
 }  // namespace
 
@@ -96,6 +119,25 @@ void TrayIcon::UpdateTooltip(bool paused) noexcept {
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
+void TrayIcon::ShowBalloon(std::string_view titleUtf8, std::string_view messageUtf8, bool isWarning) noexcept {
+    if (!added_ || ownerWindow_ == nullptr) {
+        return;
+    }
+
+    const std::wstring wideTitle = Utf8ToWide(titleUtf8);
+    const std::wstring wideMessage = Utf8ToWide(messageUtf8);
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(NOTIFYICONDATAW);
+    nid.hWnd = ownerWindow_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = isWarning ? NIIF_WARNING : NIIF_INFO;
+    wcsncpy_s(nid.szInfoTitle, _countof(nid.szInfoTitle), wideTitle.c_str(), _TRUNCATE);
+    wcsncpy_s(nid.szInfo, _countof(nid.szInfo), wideMessage.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
 bool TrayIcon::HandleWindowMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     (void)wParam;
     if (taskbarCreatedMsg_ != 0 && msg == taskbarCreatedMsg_) {
@@ -137,6 +179,7 @@ void TrayIcon::ShowContextMenu() {
 
     const bool paused = callbacks_.isPaused ? callbacks_.isPaused() : false;
     AppendMenuW(menu, MF_STRING, kCmdOpen, L"打开剪贴板");
+    AppendMenuW(menu, MF_STRING, kCmdSettings, L"设置中心...");
     AppendMenuW(menu, MF_STRING, kCmdTogglePause, paused ? L"恢复记录" : L"暂停记录");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdClearUnpinned, L"清空历史（保留置顶）");
@@ -163,6 +206,11 @@ void TrayIcon::ShowContextMenu() {
         case kCmdOpen:
             if (callbacks_.onToggleWindow) {
                 callbacks_.onToggleWindow();
+            }
+            break;
+        case kCmdSettings:
+            if (callbacks_.onOpenSettings) {
+                callbacks_.onOpenSettings();
             }
             break;
         case kCmdTogglePause:

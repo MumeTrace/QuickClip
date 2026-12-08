@@ -1,9 +1,9 @@
 /**
  * @file tray_icon.h
- * @brief 基础系统托盘图标与右键菜单管理模块
- * @details 落实第二阶段设计文档 2.3 与 6.2：
- *          提供常驻托盘入口（打开剪贴板、暂停/恢复记录、清空历史、退出），
- *          并响应 Explorer 重启广播（TaskbarCreated）自动恢复托盘图标。
+ * @brief 基础系统托盘图标、气泡通知与右键菜单管理模块
+ * @details 落实第二阶段设计文档 2.3、3.2 与 6.2：
+ *          提供常驻托盘入口（打开剪贴板、设置、暂停/恢复记录、清空历史、退出）、
+ *          启动/冲突气泡提示，并响应 Explorer 重启广播（TaskbarCreated）自动恢复托盘图标。
  * @author MumeTrace
  * @date 2026-12-08
  */
@@ -14,6 +14,7 @@
 #include <shellapi.h>
 
 #include <functional>
+#include <string_view>
 
 namespace quickclip::app {
 
@@ -23,6 +24,8 @@ namespace quickclip::app {
 struct TrayCallbacks {
     /** 打开或切换主剪贴板窗口 */
     std::function<void()> onToggleWindow;
+    /** 直接打开设置中心 */
+    std::function<void()> onOpenSettings;
     /** 切换暂停/恢复剪贴板记录 */
     std::function<void()> onTogglePause;
     /** 清空非置顶历史记录 */
@@ -74,6 +77,15 @@ public:
      * @param paused 当前是否暂停记录
      */
     void UpdateTooltip(bool paused) noexcept;
+
+    /**
+     * @brief 弹出系统托盘气泡通知（仅展示脱敏状态或热键冲突提示，绝不包含剪贴板正文）
+     *
+     * @param titleUtf8 气泡标题（UTF-8）
+     * @param messageUtf8 气泡正文（UTF-8）
+     * @param isWarning true 显示警告图标；false 显示普通提示图标
+     */
+    void ShowBalloon(std::string_view titleUtf8, std::string_view messageUtf8, bool isWarning = false) noexcept;
 
     /**
      * @brief 尝试处理托盘回调消息与 TaskbarCreated 广播消息

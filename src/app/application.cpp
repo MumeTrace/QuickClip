@@ -13,6 +13,18 @@
 
 namespace quickclip::app {
 
+namespace {
+
+/** 主剪贴板历史列表窗口默认尺寸 */
+constexpr int kClipboardWindowWidth = 440;
+constexpr int kClipboardWindowHeight = 560;
+
+/** 设置中心窗口默认尺寸（宽于 560px 阈值以展示左侧导航布局） */
+constexpr int kSettingsWindowWidth = 700;
+constexpr int kSettingsWindowHeight = 560;
+
+}  // namespace
+
 Application::~Application() {
     Shutdown();
 }
@@ -54,43 +66,83 @@ int Application::Run(HINSTANCE instance) {
 
     monitor_ = std::make_unique<clipboard::Win32ClipboardMonitor>(*pipeline_, privacyPolicy_);
 
-    // 5. 构建主界面视图控制器与宿主窗口
+    // 5. 构建主历史列表视图控制器与设置中心视图控制器
     ui::MainWindowActions uiActions;
     uiActions.onCommitClip = [this](std::int64_t clipId, bool autoPaste) {
         return CommitClip(clipId, autoPaste);
     };
     uiActions.onTogglePause = [this]() { TogglePause(); };
     uiActions.onClearHistory = [this](bool includePinned) { ClearHistory(includePinned); };
+    uiActions.onOpenSettings = [this]() { ShowSettingsView(); };
     uiActions.onHideWindow = [this]() { window_.Hide(); };
     uiActions.isPaused = [this]() { return privacyPolicy_.IsPaused(); };
     mainWindow_ = std::make_unique<ui::MainWindow>(storage_, std::move(uiActions));
 
+    ui::SettingsActions settingsActions;
+    settingsActions.onApplyLimits = [this](std::uint32_t maxCount, std::uint64_t maxBytes, std::uint64_t& outEvicted) {
+        return ApplyStorageLimits(maxCount, maxBytes, outEvicted);
+    };
+    settingsActions.onClearHistory = [this](bool includePinned) { ClearHistory(includePinned); };
+    settingsActions.onSetPaused = [this](bool paused) { SetPaused(paused); };
+    settingsActions.onSetStrictMode = [this](bool strictMode) { SetStrictMode(strictMode); };
+    settingsActions.onSetExcludedApps = [this](const std::vector<std::string>& apps) { SetExcludedApps(apps); };
+    settingsActions.onChangePrimaryHotkey = [this](std::string_view primaryHotkey) {
+        config_.primaryHotkey = std::string(primaryHotkey);
+        config_.fallbackHotkey = (config_.primaryHotkey == "Win+V") ? "Ctrl+Alt+V" : "Win+V";
+        core::ConfigManager::Save(configFilePath_, config_);
+        return RebindHotkeys(false);
+    };
+    settingsActions.onResetDefaults = [this]() { ResetDefaultSettings(); };
+    settingsActions.onBackToClipboard = [this]() { ShowClipboardView(); };
+    settingsWindow_ = std::make_unique<ui::SettingsWindow>(storage_, std::move(settingsActions));
+
     ui::WindowCallbacks windowCallbacks;
     windowCallbacks.onRender = [this](bool imeComposing) {
-        if (mainWindow_) {
+        if (showingSettings_) {
+            if (settingsWindow_) {
+                settingsWindow_->Render();
+            }
+        } else if (mainWindow_) {
             mainWindow_->Render(imeComposing);
         }
     };
     windowCallbacks.onBeforeShow = [this]() {
-        if (mainWindow_) {
+        if (showingSettings_) {
+            if (settingsWindow_) {
+                settingsWindow_->MarkDirty();
+            }
+        } else if (mainWindow_) {
             mainWindow_->OnWindowShown();
         }
     };
     windowCallbacks.hasActiveModal = [this]() {
+        if (showingSettings_) {
+            return settingsWindow_ ? settingsWindow_->HasActiveModal() : false;
+        }
         return mainWindow_ ? mainWindow_->HasActiveModal() : false;
     };
     windowCallbacks.onCustomMessage = [this](UINT msg, WPARAM wParam, LPARAM lParam) -> bool {
-        if (msg == WM_HOTKEY && static_cast<int>(wParam) == hotkey::HotkeyManager::kToggleWindowHotkeyId) {
-            window_.ToggleVisibility();
+        const bool isStandardHotkey =
+            (msg == WM_HOTKEY && static_cast<int>(wParam) == hotkey::HotkeyManager::kToggleWindowHotkeyId);
+        const bool isWinVHookHotkey = (msg == hotkey::HotkeyManager::kHookTriggeredMessage);
+        if (isStandardHotkey || isWinVHookHotkey) {
+            if (window_.IsVisible() && !showingSettings_) {
+                window_.Hide();
+            } else {
+                ShowClipboardView();
+            }
             return true;
         }
         if (msg == SingleInstanceGuard::ActivateWindowMessage()) {
-            window_.ShowAndFocus();
+            ShowClipboardView();
             return true;
         }
         if (msg == ui::Dx11Window::kHistoryUpdatedMessage) {
             if (mainWindow_) {
                 mainWindow_->MarkDirty();
+            }
+            if (settingsWindow_) {
+                settingsWindow_->MarkDirty();
             }
             return true;
         }
@@ -110,21 +162,25 @@ int Application::Run(HINSTANCE instance) {
         window_.NotifyDataChanged();
     });
 
-    // 7. 启动后台管线、注册系统托盘、注册热键（含冲突回退）与剪贴板监听
+    // 7. 启动后台管线、注册系统托盘、绑定全局热键（含 Win+V 精准接管与气泡提示）与剪贴板监听
     pipeline_->Start();
 
     TrayCallbacks trayCallbacks;
-    trayCallbacks.onToggleWindow = [this]() { window_.ToggleVisibility(); };
+    trayCallbacks.onToggleWindow = [this]() {
+        if (window_.IsVisible() && !showingSettings_) {
+            window_.Hide();
+        } else {
+            ShowClipboardView();
+        }
+    };
+    trayCallbacks.onOpenSettings = [this]() { ShowSettingsView(); };
     trayCallbacks.onTogglePause = [this]() { TogglePause(); };
     trayCallbacks.onClearUnpinned = [this]() { ClearHistory(false); };
     trayCallbacks.onExit = [this]() { window_.RequestQuit(); };
     trayCallbacks.isPaused = [this]() { return privacyPolicy_.IsPaused(); };
     trayIcon_.Create(window_.Handle(), std::move(trayCallbacks));
 
-    const auto hotkeyResult = hotkeyManager_.RegisterWithFallback(
-        window_.Handle(), config_.primaryHotkey, config_.fallbackHotkey);
-    mainWindow_->SetHotkeyStatus(hotkeyResult.activeHotkey, hotkeyResult.statusNotice);
-
+    RebindHotkeys(true);
     monitor_->Start(instance, config_.maxTextBytes);
 
     // 8. 进入主事件循环
@@ -152,13 +208,14 @@ void Application::Shutdown() noexcept {
         pipeline_.reset();
     }
 
-    // 3. 注销热键与移除托盘图标
+    // 3. 注销热键、卸载低级键盘钩子并移除托盘图标
     hotkeyManager_.Unregister();
     trayIcon_.Remove();
 
     // 4. 释放 DirectX 11 / ImGui 设备并销毁主窗口
     window_.Destroy();
     mainWindow_.reset();
+    settingsWindow_.reset();
 
     // 5. 关闭 SQLite 数据库与脱敏日志
     storage_.Close();
@@ -168,14 +225,114 @@ void Application::Shutdown() noexcept {
     singleInstance_.reset();
 }
 
-void Application::TogglePause() {
-    config_.paused = !privacyPolicy_.IsPaused();
+void Application::ShowClipboardView() {
+    showingSettings_ = false;
+    window_.SetTitle(L"QuickClip 剪贴板历史");
+    window_.SetWindowSize(kClipboardWindowWidth, kClipboardWindowHeight);
+    window_.ShowAndFocus();
+}
+
+void Application::ShowSettingsView() {
+    showingSettings_ = true;
+    if (settingsWindow_) {
+        settingsWindow_->OpenDefaultTab();
+        settingsWindow_->SyncFromConfig(config_, hotkeyManager_.ActiveHotkey(), lastHotkeyNotice_);
+    }
+    window_.SetTitle(L"QuickClip - 设置中心");
+    window_.SetWindowSize(kSettingsWindowWidth, kSettingsWindowHeight);
+    window_.ShowAndFocus();
+}
+
+std::string Application::RebindHotkeys(bool notifyBalloon) {
+    const auto result = hotkeyManager_.RegisterWithFallback(
+        window_.Handle(), config_.primaryHotkey, config_.fallbackHotkey);
+    lastHotkeyNotice_ = result.statusNotice;
+
+    if (mainWindow_) {
+        const std::string banner =
+            (result.fellBackToSecondary || !result.registered) ? result.statusNotice : std::string();
+        mainWindow_->SetHotkeyStatus(result.activeHotkey, banner);
+    }
+    if (settingsWindow_) {
+        settingsWindow_->SyncFromConfig(config_, result.activeHotkey, result.statusNotice);
+    }
+
+    if (notifyBalloon) {
+        if (!result.registered || result.fellBackToSecondary) {
+            trayIcon_.ShowBalloon("QuickClip 热键冲突提示", result.statusNotice, true);
+        } else {
+            trayIcon_.ShowBalloon(
+                "QuickClip 已在后台就绪",
+                "按 " + result.activeHotkey + " 唤出剪贴板历史，右键托盘图标可进入设置中心。",
+                false);
+        }
+    }
+
+    return result.statusNotice;
+}
+
+bool Application::ApplyStorageLimits(std::uint32_t maxCount,
+                                     std::uint64_t maxBytes,
+                                     std::uint64_t& outEvicted) {
+    if (!storage_.ApplyLimits(maxCount, maxBytes, outEvicted)) {
+        return false;
+    }
+
+    config_.maxHistoryCount = maxCount;
+    config_.maxCacheBytes = maxBytes;
+    if (pipeline_) {
+        pipeline_->UpdateConfig(config_);
+    }
+    core::ConfigManager::Save(configFilePath_, config_);
+    window_.NotifyDataChanged();
+    return true;
+}
+
+void Application::SetPaused(bool paused) {
+    config_.paused = paused;
     privacyPolicy_.SetPaused(config_.paused);
     trayIcon_.UpdateTooltip(config_.paused);
     core::ConfigManager::Save(configFilePath_, config_);
     if (mainWindow_) {
         mainWindow_->ShowStatusBanner(config_.paused ? "已暂停剪贴板记录" : "已恢复剪贴板记录");
     }
+    if (settingsWindow_) {
+        settingsWindow_->SyncLiveStatus(config_.paused, hotkeyManager_.ActiveHotkey(), lastHotkeyNotice_);
+    }
+}
+
+void Application::SetStrictMode(bool strictMode) {
+    config_.strictMode = strictMode;
+    privacyPolicy_.SetStrictMode(strictMode);
+    core::ConfigManager::Save(configFilePath_, config_);
+}
+
+void Application::SetExcludedApps(const std::vector<std::string>& apps) {
+    config_.excludedApps = apps;
+    privacyPolicy_.SetExcludedApps(apps);
+    core::ConfigManager::Save(configFilePath_, config_);
+}
+
+void Application::ResetDefaultSettings() {
+    const std::filesystem::path preservedDataDir = config_.dataDir;
+    config_ = core::AppConfig{};
+    config_.dataDir = preservedDataDir;
+
+    privacyPolicy_.UpdateFromConfig(config_);
+    if (pipeline_) {
+        pipeline_->UpdateConfig(config_);
+    }
+    if (monitor_) {
+        monitor_->SetMaxTextBytes(config_.maxTextBytes);
+    }
+    trayIcon_.UpdateTooltip(config_.paused);
+    core::ConfigManager::Save(configFilePath_, config_);
+    RebindHotkeys(false);
+    window_.NotifyDataChanged();
+}
+
+void Application::TogglePause() {
+    SetPaused(!privacyPolicy_.IsPaused());
 }
 
 void Application::ClearHistory(bool includePinned) {

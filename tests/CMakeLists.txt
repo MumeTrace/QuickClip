@@ -7,12 +7,12 @@
 # @date        2026-12-08
 # ==============================================================================
 
-# 1. 核心基础模块与热键解析单元测试
+# 1. 核心基础模块、热键精准匹配与设置解析单元测试
 add_executable(test_core
     core/test_core.cpp
 )
 target_include_directories(test_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(test_core PRIVATE quickclip_platform)
+target_link_libraries(test_core PRIVATE quickclip_ui)
 add_test(NAME quickclip.core COMMAND test_core)
 
 # 2. 文本模块严格解码、往返编码与摘要可视化单元测试（覆盖第二阶段 6.1 全部固定样本）

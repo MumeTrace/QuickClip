@@ -35,6 +35,8 @@ struct MainWindowActions {
     std::function<void()> onTogglePause;
     /** 清空历史（参数：是否包含置顶项） */
     std::function<void(bool includePinned)> onClearHistory;
+    /** 切换到设置中心界面 */
+    std::function<void()> onOpenSettings;
     /** 隐藏主窗口（Esc 或提交成功后调用） */
     std::function<void()> onHideWindow;
     /** 查询当前是否已暂停监听 */

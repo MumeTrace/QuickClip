@@ -15,6 +15,7 @@
 #include "core/logger.h"
 #include "core/sha256.h"
 #include "hotkey/hotkey_manager.h"
+#include "ui/settings_window.h"
 #include "test_framework.h"
 
 namespace {
@@ -148,6 +149,36 @@ QC_TEST(HotkeyParserValidatesCombinations) {
     QC_ASSERT_FALSE(HotkeyManager::ParseHotkey("Win", spec));
     QC_ASSERT_FALSE(HotkeyManager::ParseHotkey("V", spec));
     QC_ASSERT_FALSE(HotkeyManager::ParseHotkey("", spec));
+}
+
+/**
+ * @brief 验证 Win+V 低级钩子精准匹配：仅拦截纯 Win+V 按下，绝不干扰其他 Win 组合键
+ */
+QC_TEST(WinVHookFilterPreciseMatching) {
+    // 纯 Win+V 按下 -> 必须拦截
+    QC_ASSERT_TRUE(HotkeyManager::ShouldInterceptWinVPress('V', true, true, false, false, false, false));
+
+    // 其他 Win 组合键与单独按键 -> 全部放行
+    QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress('E', true, true, false, false, false, false));
+    QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress(VK_LWIN, true, true, false, false, false, false));
+    QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress('V', true, true, false, false, true, false));
+    QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress('V', true, true, true, false, false, false));
+    QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress('V', true, true, false, true, false, false));
+    QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress('V', true, false, false, false, false, false));
+    QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress('V', false, true, false, false, false, false));
+    QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress('V', true, true, false, false, false, true));
+}
+
+/**
+ * @brief 验证设置中心排除应用多行解析：支持 CRLF/LF、去空行、大小写归一化与去重
+ */
+QC_TEST(SettingsExcludedAppsMultilineParser) {
+    const auto parsed = quickclip::ui::SettingsWindow::ParseExcludedAppsMultiline(
+        "  KeePass.exe \r\n\n1Password.EXE\r\nkeepass.exe\n  Bitwarden.exe  ");
+    QC_ASSERT_EQ(static_cast<std::size_t>(3), parsed.size());
+    QC_ASSERT_EQ(std::string("keepass.exe"), parsed[0]);
+    QC_ASSERT_EQ(std::string("1password.exe"), parsed[1]);
+    QC_ASSERT_EQ(std::string("bitwarden.exe"), parsed[2]);
 }
 
 }  // namespace

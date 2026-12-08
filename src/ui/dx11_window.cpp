@@ -184,7 +184,19 @@ void Dx11Window::ShowAndFocus() {
 
     PositionNearCursor();
     ShowWindow(hwnd_, SW_SHOW);
-    SetForegroundWindow(hwnd_);
+
+    // 若因前台锁导致 SetForegroundWindow 首次失败，短时附着当前前台线程输入队列完成置前并立即分离
+    if (!SetForegroundWindow(hwnd_)) {
+        HWND fg = GetForegroundWindow();
+        const DWORD fgThread = (fg != nullptr) ? GetWindowThreadProcessId(fg, nullptr) : 0;
+        const DWORD selfThread = GetCurrentThreadId();
+        if (fgThread != 0 && fgThread != selfThread) {
+            AttachThreadInput(selfThread, fgThread, TRUE);
+            BringWindowToTop(hwnd_);
+            SetForegroundWindow(hwnd_);
+            AttachThreadInput(selfThread, fgThread, FALSE);
+        }
+    }
     SetActiveWindow(hwnd_);
     visible_ = true;
     dirty_ = true;
@@ -222,6 +234,20 @@ HWND Dx11Window::PreviousForegroundWindow() const noexcept {
 void Dx11Window::NotifyDataChanged() noexcept {
     if (hwnd_ != nullptr) {
         PostMessageW(hwnd_, kHistoryUpdatedMessage, 0, 0);
+    }
+}
+
+void Dx11Window::SetWindowSize(int width, int height) noexcept {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    SetWindowPos(hwnd_, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    dirty_ = true;
+}
+
+void Dx11Window::SetTitle(const wchar_t* title) noexcept {
+    if (hwnd_ != nullptr && title != nullptr) {
+        SetWindowTextW(hwnd_, title);
     }
 }
 

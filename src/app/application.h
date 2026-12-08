@@ -24,6 +24,7 @@
 #include "storage/sqlite_storage.h"
 #include "ui/dx11_window.h"
 #include "ui/main_window.h"
+#include "ui/settings_window.h"
 
 namespace quickclip::app {
 
@@ -58,6 +59,60 @@ private:
      * @brief 按第二阶段 2.3 规范执行严格有序退出清理
      */
     void Shutdown() noexcept;
+
+    /**
+     * @brief 切换到主剪贴板历史列表视图并唤出窗口
+     */
+    void ShowClipboardView();
+
+    /**
+     * @brief 切换到设置中心视图并唤出窗口
+     */
+    void ShowSettingsView();
+
+    /**
+     * @brief 按当前配置重新绑定全局热键并同步状态至主窗与设置页
+     *
+     * @param notifyBalloon 是否通过系统托盘弹出状态或冲突气泡提示
+     * @return std::string 状态或冲突提示文案
+     */
+    std::string RebindHotkeys(bool notifyBalloon);
+
+    /**
+     * @brief 应用新的历史条数与缓存配额并持久化配置
+     *
+     * @param maxCount 新条数上限
+     * @param maxBytes 新字节配额
+     * @param outEvicted 输出淘汰条数
+     * @return true 应用成功；false 置顶项超限拒绝应用
+     */
+    bool ApplyStorageLimits(std::uint32_t maxCount, std::uint64_t maxBytes, std::uint64_t& outEvicted);
+
+    /**
+     * @brief 设置暂停记录开关并持久化配置
+     *
+     * @param paused 是否暂停
+     */
+    void SetPaused(bool paused);
+
+    /**
+     * @brief 设置严格模式开关并持久化配置
+     *
+     * @param strictMode 是否开启严格模式
+     */
+    void SetStrictMode(bool strictMode);
+
+    /**
+     * @brief 更新排除应用进程名列表并持久化配置
+     *
+     * @param apps 归一化后的进程名列表
+     */
+    void SetExcludedApps(const std::vector<std::string>& apps);
+
+    /**
+     * @brief 恢复全部默认设置（保留现有历史记录）
+     */
+    void ResetDefaultSettings();
 
     /**
      * @brief 响应全局暂停/恢复切换并同步配置与托盘提示
@@ -100,6 +155,12 @@ private:
     TrayIcon trayIcon_;
     /** 主界面视图控制器 */
     std::unique_ptr<ui::MainWindow> mainWindow_;
+    /** 设置中心视图控制器 */
+    std::unique_ptr<ui::SettingsWindow> settingsWindow_;
+    /** 当前窗口是否处于设置中心视图（false 表示剪贴板历史视图） */
+    bool showingSettings_ = false;
+    /** 最近一次热键绑定状态说明（供主窗口与设置中心共享展示） */
+    std::string lastHotkeyNotice_;
     /** DirectX 11 宿主窗口 */
     ui::Dx11Window window_;
     /** 是否已执行过清理 */
