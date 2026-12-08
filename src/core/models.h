@@ -1,0 +1,233 @@
+/**
+ * @file models.h
+ * @brief QuickClip 核心领域数据模型与配置结构定义
+ * @details 定义剪贴板记录类型、32 字节 SHA-256 摘要、完整条目、列表摘要、
+ *          过滤跳过原因码及应用运行时配置，供存储、剪贴板监听与界面模块共享。
+ * @author MumeTrace
+ * @date 2026-12-08
+ */
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace quickclip::core {
+
+/** 32 字节 SHA-256 二进制摘要类型 */
+using Digest256 = std::array<std::uint8_t, 32>;
+
+/** 初始默认历史条数上限（详见第一阶段设计文档 4.3） */
+inline constexpr std::uint32_t kDefaultMaxHistoryCount = 500;
+
+/** 初始默认总缓存上限：256 MiB */
+inline constexpr std::uint64_t kDefaultMaxCacheBytes = 256ULL * 1024ULL * 1024ULL;
+
+/** 初始默认单条文本字节上限：1 MiB（详见第一阶段设计文档 5.2） */
+inline constexpr std::uint64_t kDefaultMaxTextBytes = 1ULL * 1024ULL * 1024ULL;
+
+/** 初始默认单张图片字节上限：32 MiB */
+inline constexpr std::uint64_t kDefaultMaxImageBytes = 32ULL * 1024ULL * 1024ULL;
+
+/** 初始默认文件组总字节上限：64 MiB */
+inline constexpr std::uint64_t kDefaultMaxFileGroupBytes = 64ULL * 1024ULL * 1024ULL;
+
+/** 后台捕获队列默认最大在途字节上限：8 MiB */
+inline constexpr std::uint64_t kDefaultMaxQueueBytes = 8ULL * 1024ULL * 1024ULL;
+
+/**
+ * @brief 剪贴板记录内容分类，与数据库 clip.kind 字段严格对应
+ */
+enum class ClipKind {
+    /** 纯文本记录 */
+    Text = 0,
+    /** 无损原图记录（第三阶段实现落盘与预览） */
+    Image = 1,
+    /** 文件与压缩包列表记录（第四阶段实现缓存与回填） */
+    File = 2
+};
+
+/**
+ * @brief 将记录类型枚举转换为数据库存储字符串
+ *
+ * @param kind 记录内容分类
+ * @return "text" / "image" / "file"
+ */
+inline const char* ClipKindToDbString(ClipKind kind) noexcept {
+    switch (kind) {
+        case ClipKind::Text:
+            return "text";
+        case ClipKind::Image:
+            return "image";
+        case ClipKind::File:
+            return "file";
+        default:
+            return "text";
+    }
+}
+
+/**
+ * @brief 剪贴板捕获跳过原因码，仅用于脱敏日志与统计计数
+ */
+enum class SkipReason {
+    /** 未跳过，正常处理 */
+    None = 0,
+    /** 用户手动暂停记录 */
+    Paused,
+    /** 系统隐私标记 ExcludeClipboardContentFromMonitorProcessing */
+    SystemExcludeMonitor,
+    /** 系统隐私标记 CanIncludeInClipboardHistory == 0 */
+    SystemExcludeHistory,
+    /** 系统隐私标记数据结构损坏，按保守原则跳过 */
+    CorruptedPrivacyMarker,
+    /** 来源进程位于用户排除应用列表 */
+    ExcludedApplication,
+    /** 严格模式下无法确定来源进程 */
+    StrictModeUnknownSource,
+    /** 自身回写剪贴板触发的内部更新 */
+    SelfWriteSuppressed,
+    /** 空文本或空载荷 */
+    EmptyPayload,
+    /** 超过字节配额上限 */
+    SizeLimitExceeded,
+    /** 数据编码损坏（如无终止符、孤立代理项、非法字节序列） */
+    InvalidEncoding,
+    /** 当前阶段暂不支持或无可用格式 */
+    UnsupportedFormat,
+    /** 策略代次变更（暂停/清空）导致在途任务取消 */
+    PolicyEpochChanged,
+    /** 读前后剪贴板序列号变化导致旧任务丢弃 */
+    SequenceSuperseded,
+    /** 后台队列字节达到限流上限 */
+    QueueLimitExceeded,
+    /** 置顶条目占满上限，无法在不删置顶前提下新增 */
+    PinnedQuotaFull
+};
+
+/**
+ * @brief 将跳过原因码转换为脱敏字符串常量
+ *
+ * @param reason 跳过原因枚举
+ * @return 英文原因码字符串
+ */
+inline const char* SkipReasonToString(SkipReason reason) noexcept {
+    switch (reason) {
+        case SkipReason::None:
+            return "NONE";
+        case SkipReason::Paused:
+            return "PAUSED";
+        case SkipReason::SystemExcludeMonitor:
+            return "SYSTEM_EXCLUDE_MONITOR";
+        case SkipReason::SystemExcludeHistory:
+            return "SYSTEM_EXCLUDE_HISTORY";
+        case SkipReason::CorruptedPrivacyMarker:
+            return "CORRUPTED_PRIVACY_MARKER";
+        case SkipReason::ExcludedApplication:
+            return "EXCLUDED_APPLICATION";
+        case SkipReason::StrictModeUnknownSource:
+            return "STRICT_MODE_UNKNOWN_SOURCE";
+        case SkipReason::SelfWriteSuppressed:
+            return "SELF_WRITE_SUPPRESSED";
+        case SkipReason::EmptyPayload:
+            return "EMPTY_PAYLOAD";
+        case SkipReason::SizeLimitExceeded:
+            return "SIZE_LIMIT_EXCEEDED";
+        case SkipReason::InvalidEncoding:
+            return "INVALID_ENCODING";
+        case SkipReason::UnsupportedFormat:
+            return "UNSUPPORTED_FORMAT";
+        case SkipReason::PolicyEpochChanged:
+            return "POLICY_EPOCH_CHANGED";
+        case SkipReason::SequenceSuperseded:
+            return "SEQUENCE_SUPERSEDED";
+        case SkipReason::QueueLimitExceeded:
+            return "QUEUE_LIMIT_EXCEEDED";
+        case SkipReason::PinnedQuotaFull:
+            return "PINNED_QUOTA_FULL";
+        default:
+            return "UNKNOWN";
+    }
+}
+
+/**
+ * @brief 完整的剪贴板记录领域实体
+ */
+struct ClipItem {
+    /** 主键 ID（稳定标识，UI 选区必须绑定此 ID 而非行号） */
+    std::int64_t id = 0;
+    /** 记录类型 */
+    ClipKind kind = ClipKind::Text;
+    /** 完整载荷的 32 字节 SHA-256 摘要 */
+    Digest256 digest{};
+    /** 载荷字节数（文本为 UTF-8 字节数） */
+    std::uint64_t bytes = 0;
+    /** 最近一次复制或命中的 UTC 毫秒时间戳 */
+    std::int64_t lastMs = 0;
+    /** 是否置顶 */
+    bool pinned = false;
+    /** 纯文本 UTF-8 正文（仅 kind == ClipKind::Text 时有效） */
+    std::string body;
+    /** 本次捕获对应的系统剪贴板序列号（仅运行时追踪，不入库） */
+    std::uint32_t captureSequence = 0;
+};
+
+/**
+ * @brief 列表分页渲染专用的轻量摘要实体，避免主列表一次性加载全部大文本正文
+ */
+struct ClipSummary {
+    /** 主键 ID */
+    std::int64_t id = 0;
+    /** 记录类型 */
+    ClipKind kind = ClipKind::Text;
+    /** 载荷字节数 */
+    std::uint64_t bytes = 0;
+    /** 最近复制 UTC 毫秒时间戳 */
+    std::int64_t lastMs = 0;
+    /** 是否置顶 */
+    bool pinned = false;
+    /** 截断且双向控制符可视化后的列表摘要文本 */
+    std::string previewText;
+};
+
+/**
+ * @brief 历史存储用量统计信息
+ */
+struct StorageStats {
+    /** 当前总记录条数 */
+    std::uint64_t totalCount = 0;
+    /** 当前置顶记录条数 */
+    std::uint64_t pinnedCount = 0;
+    /** 当前已占用载荷字节总数 */
+    std::uint64_t totalBytes = 0;
+    /** 是否正处于极端异常后的内存临时降级模式 */
+    bool memoryFallbackMode = false;
+};
+
+/**
+ * @brief 应用全局运行时配置模型
+ */
+struct AppConfig {
+    /** 历史记录条数上限 */
+    std::uint32_t maxHistoryCount = kDefaultMaxHistoryCount;
+    /** 缓存与历史总字节配额 */
+    std::uint64_t maxCacheBytes = kDefaultMaxCacheBytes;
+    /** 单条文本最大允许 UTF-8 字节数 */
+    std::uint64_t maxTextBytes = kDefaultMaxTextBytes;
+    /** 是否暂停剪贴板监听记录 */
+    bool paused = false;
+    /** 是否开启严格模式（来源进程不明时跳过捕获） */
+    bool strictMode = false;
+    /** 用户排除的来源进程名列表（小写归一化存储，如 "keepass.exe"） */
+    std::vector<std::string> excludedApps;
+    /** 首选全局唤出热键 */
+    std::string primaryHotkey = "Win+V";
+    /** 冲突时回退的备用全局热键 */
+    std::string fallbackHotkey = "Ctrl+Alt+V";
+    /** 受管数据根目录，默认 %AppData%\QuickClip\ */
+    std::filesystem::path dataDir;
+};
+
+}  // namespace quickclip::core

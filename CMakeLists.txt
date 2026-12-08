@@ -1,0 +1,150 @@
+# ==============================================================================
+# @file        CMakeLists.txt
+# @brief       QuickClip 根构建脚本（C++20 / Win32 / DirectX 11 / Dear ImGui / SQLite3）
+# @details     严格分离核心业务库、Win32 适配层、UI 渲染层、主应用可执行文件
+#              以及 CTest 独立单元测试目标，确保核心文本解码与存储去重逻辑可脱离窗口运行。
+# @author      MumeTrace
+# @date        2026-12-08
+# ==============================================================================
+
+cmake_minimum_required(VERSION 3.24)
+
+project(QuickClip
+    VERSION 1.1.0
+    DESCRIPTION "Lightweight Windows Clipboard History Manager"
+    LANGUAGES C CXX
+)
+
+# 强制启用 C++20 标准并关闭编译器非标准扩展
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# 将自定义 CMake 模块加入搜索路径
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+# 加载第三方依赖（Dear ImGui + SQLite3）
+include(Dependencies)
+
+# ------------------------------------------------------------------------------
+# 公共编译选项接口目标（统一字符集、告警等级与 Windows 宏）
+# ------------------------------------------------------------------------------
+add_library(quickclip_build_options INTERFACE)
+
+target_compile_definitions(quickclip_build_options INTERFACE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    QUICKCLIP_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    QUICKCLIP_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    QUICKCLIP_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+    QUICKCLIP_VERSION_STRING="${PROJECT_VERSION}"
+)
+
+if(MSVC)
+    target_compile_options(quickclip_build_options INTERFACE
+        /utf-8
+        /W4
+        /EHsc
+        /permissive-
+    )
+else()
+    target_compile_options(quickclip_build_options INTERFACE
+        -Wall
+        -Wextra
+        -Wpedantic
+    )
+endif()
+
+# ------------------------------------------------------------------------------
+# 1. 核心业务静态库（quickclip_core）
+#    不依赖窗口句柄与 ImGui，供主程序与 CTest 单元测试共同链接
+# ------------------------------------------------------------------------------
+add_library(quickclip_core STATIC
+    src/core/exceptions.cpp
+    src/core/sha256.cpp
+    src/core/logger.cpp
+    src/core/config.cpp
+    src/modules/text/text_codec.cpp
+    src/clipboard/privacy_policy.cpp
+    src/clipboard/clipboard_pipeline.cpp
+    src/storage/sqlite_storage.cpp
+)
+
+target_include_directories(quickclip_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+target_link_libraries(quickclip_core PUBLIC
+    quickclip_build_options
+    quickclip_sqlite3
+)
+
+# ------------------------------------------------------------------------------
+# 2. Win32 平台适配静态库（quickclip_platform）
+#    封装剪贴板监听窗口、热键管理、单实例互斥与系统托盘
+# ------------------------------------------------------------------------------
+add_library(quickclip_platform STATIC
+    src/clipboard/win32_clipboard_monitor.cpp
+    src/hotkey/hotkey_manager.cpp
+    src/app/single_instance.cpp
+    src/app/tray_icon.cpp
+)
+
+target_include_directories(quickclip_platform PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+target_link_libraries(quickclip_platform PUBLIC
+    quickclip_core
+    user32
+    shell32
+    ole32
+    advapi32
+    imm32
+)
+
+# ------------------------------------------------------------------------------
+# 3. 界面渲染静态库（quickclip_ui）
+#    基于 Win32 + DirectX 11 + Dear ImGui 实现基础历史列表与交互
+# ------------------------------------------------------------------------------
+add_library(quickclip_ui STATIC
+    src/ui/dx11_window.cpp
+    src/ui/main_window.cpp
+)
+
+target_include_directories(quickclip_ui PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+target_link_libraries(quickclip_ui PUBLIC
+    quickclip_platform
+    quickclip_imgui
+    d3d11
+    dxgi
+    dwmapi
+    imm32
+)
+
+# ------------------------------------------------------------------------------
+# 4. 主应用程序目标（QuickClip）
+# ------------------------------------------------------------------------------
+add_executable(QuickClip WIN32
+    src/app/application.cpp
+    src/app/main.cpp
+)
+
+target_link_libraries(QuickClip PRIVATE
+    quickclip_ui
+)
+
+# ------------------------------------------------------------------------------
+# 5. 单元测试与 CTest 集成
+# ------------------------------------------------------------------------------
+option(QUICKCLIP_BUILD_TESTS "构建 QuickClip 单元测试" ON)
+
+if(QUICKCLIP_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

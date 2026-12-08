@@ -1,0 +1,188 @@
+/**
+ * @file tray_icon.cpp
+ * @brief 基础系统托盘图标与右键菜单管理实现
+ * @author MumeTrace
+ * @date 2026-12-08
+ */
+
+#include "app/tray_icon.h"
+
+#include <cwchar>
+
+namespace quickclip::app {
+
+namespace {
+
+/** 托盘图标固定标识 ID */
+constexpr UINT kTrayIconId = 1;
+
+/** 托盘右键菜单命令 ID 定义 */
+constexpr UINT kCmdOpen = 2001;
+constexpr UINT kCmdTogglePause = 2002;
+constexpr UINT kCmdClearUnpinned = 2003;
+constexpr UINT kCmdExit = 2004;
+
+}  // namespace
+
+TrayIcon::~TrayIcon() {
+    Remove();
+}
+
+bool TrayIcon::Create(HWND ownerWindow, TrayCallbacks callbacks) {
+    Remove();
+    ownerWindow_ = ownerWindow;
+    callbacks_ = std::move(callbacks);
+    taskbarCreatedMsg_ = RegisterWindowMessageW(L"TaskbarCreated");
+
+    // 第二阶段先使用系统标准应用图标，第七阶段替换为定制多尺寸图标
+    icon_ = LoadIconW(nullptr, IDI_APPLICATION);
+    return AddNotifyIcon();
+}
+
+bool TrayIcon::AddNotifyIcon() noexcept {
+    if (ownerWindow_ == nullptr) {
+        return false;
+    }
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(NOTIFYICONDATAW);
+    nid.hWnd = ownerWindow_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = kTrayCallbackMessage;
+    nid.hIcon = icon_;
+    const bool paused = callbacks_.isPaused ? callbacks_.isPaused() : false;
+    wcsncpy_s(
+        nid.szTip,
+        _countof(nid.szTip),
+        paused ? L"QuickClip（已暂停记录）" : L"QuickClip（正在记录）",
+        _TRUNCATE);
+
+    if (Shell_NotifyIconW(NIM_ADD, &nid) == FALSE) {
+        return false;
+    }
+
+    added_ = true;
+    return true;
+}
+
+void TrayIcon::Remove() noexcept {
+    if (added_ && ownerWindow_ != nullptr) {
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(NOTIFYICONDATAW);
+        nid.hWnd = ownerWindow_;
+        nid.uID = kTrayIconId;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        added_ = false;
+    }
+    ownerWindow_ = nullptr;
+}
+
+void TrayIcon::UpdateTooltip(bool paused) noexcept {
+    if (!added_ || ownerWindow_ == nullptr) {
+        return;
+    }
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(NOTIFYICONDATAW);
+    nid.hWnd = ownerWindow_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_TIP;
+    wcsncpy_s(
+        nid.szTip,
+        _countof(nid.szTip),
+        paused ? L"QuickClip（已暂停记录）" : L"QuickClip（正在记录）",
+        _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+bool TrayIcon::HandleWindowMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    (void)wParam;
+    if (taskbarCreatedMsg_ != 0 && msg == taskbarCreatedMsg_) {
+        // Explorer 重启后自动重新注册托盘入口
+        added_ = false;
+        AddNotifyIcon();
+        return true;
+    }
+
+    if (msg != kTrayCallbackMessage) {
+        return false;
+    }
+
+    switch (LOWORD(lParam)) {
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+            if (callbacks_.onToggleWindow) {
+                callbacks_.onToggleWindow();
+            }
+            return true;
+        case WM_RBUTTONUP:
+        case WM_CONTEXTMENU:
+            ShowContextMenu();
+            return true;
+        default:
+            return true;
+    }
+}
+
+void TrayIcon::ShowContextMenu() {
+    if (ownerWindow_ == nullptr) {
+        return;
+    }
+
+    HMENU menu = CreatePopupMenu();
+    if (menu == nullptr) {
+        return;
+    }
+
+    const bool paused = callbacks_.isPaused ? callbacks_.isPaused() : false;
+    AppendMenuW(menu, MF_STRING, kCmdOpen, L"打开剪贴板");
+    AppendMenuW(menu, MF_STRING, kCmdTogglePause, paused ? L"恢复记录" : L"暂停记录");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kCmdClearUnpinned, L"清空历史（保留置顶）");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kCmdExit, L"退出 QuickClip");
+
+    POINT cursorPos{};
+    GetCursorPos(&cursorPos);
+
+    // 按 Win32 托盘菜单规范先置前台，确保点击空白处可自动收起菜单
+    SetForegroundWindow(ownerWindow_);
+    const UINT cmd = static_cast<UINT>(TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+        cursorPos.x,
+        cursorPos.y,
+        0,
+        ownerWindow_,
+        nullptr));
+    PostMessageW(ownerWindow_, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+
+    switch (cmd) {
+        case kCmdOpen:
+            if (callbacks_.onToggleWindow) {
+                callbacks_.onToggleWindow();
+            }
+            break;
+        case kCmdTogglePause:
+            if (callbacks_.onTogglePause) {
+                callbacks_.onTogglePause();
+            }
+            break;
+        case kCmdClearUnpinned:
+            if (callbacks_.onClearUnpinned) {
+                callbacks_.onClearUnpinned();
+            }
+            break;
+        case kCmdExit:
+            if (callbacks_.onExit) {
+                callbacks_.onExit();
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+}  // namespace quickclip::app
