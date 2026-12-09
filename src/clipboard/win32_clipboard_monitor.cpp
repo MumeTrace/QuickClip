@@ -954,39 +954,46 @@ PasteOutcome Win32ClipboardMonitor::WriteImageAndOptionallyPaste(std::span<const
         return mem;
     };
 
-    // 1. 提前在锁外准备好所有待写入的可移动内存块
-    GlobalMemGuard primaryMem = allocGlobalCopy(rawBytes);
-    if (primaryMem.Get() == nullptr) {
+    // 1. 锁外从原图载荷准备剪贴板多格式内存块：
+    //    - 原图是 PNG 时：直接逐字节写回原 PNG（PNG + image/png）并生成标准兼容 CF_DIB；
+    //    - 原图是 DIBV5 / DIB 时：先无损解码（兼容 Windows 额外 12 字节掩码），同步生成无损 PNG（PNG + image/png）
+    //      与标准 24bpp/32bpp CF_DIB，避免将带 aMask=0 + 12B 额外掩码的合成 CF_DIBV5 写回导致现代软件解码为全黑透明图。
+    const auto decoded = modules::image::ImageCodec::ValidateAndDecode(rawBytes, format, maxImageBytes_);
+    if (!decoded.success) {
         return PasteOutcome::WriteFailed;
     }
 
-    // 原生 PNG 回填时同步准备 image/png 副本与兼容 CF_DIB；DIBV5 也补充兼容 CF_DIB 避免透明通道兼容问题
-    GlobalMemGuard mimePngMem;
-    GlobalMemGuard compatDibMem;
+    std::vector<std::uint8_t> pngStorage;
+    std::span<const std::uint8_t> pngView;
     if (format == modules::image::ImagePayloadFormat::Png) {
-        if (fmtMimePng_ != 0) {
-            mimePngMem = allocGlobalCopy(rawBytes);
-        }
-        const auto decoded = modules::image::ImageCodec::ValidateAndDecode(rawBytes, format, maxImageBytes_);
-        if (!decoded.success) {
+        pngView = rawBytes;
+    } else {
+        auto encodedPngOpt = modules::image::ImageCodec::EncodeRgbaToPng(decoded.image);
+        if (!encodedPngOpt.has_value()) {
             return PasteOutcome::WriteFailed;
         }
-        const auto dibOpt = modules::image::ImageCodec::BuildCompatibleDib(decoded.image);
-        if (!dibOpt.has_value()) {
-            return PasteOutcome::WriteFailed;
-        }
-        compatDibMem = allocGlobalCopy(*dibOpt);
-        if (compatDibMem.Get() == nullptr) {
-            return PasteOutcome::WriteFailed;
-        }
-    } else if (format == modules::image::ImagePayloadFormat::DibV5) {
-        const auto decoded = modules::image::ImageCodec::ValidateAndDecode(rawBytes, format, maxImageBytes_);
-        if (decoded.success) {
-            const auto dibOpt = modules::image::ImageCodec::BuildCompatibleDib(decoded.image);
-            if (dibOpt.has_value()) {
-                compatDibMem = allocGlobalCopy(*dibOpt);
-            }
-        }
+        pngStorage = std::move(*encodedPngOpt);
+        pngView = pngStorage;
+    }
+
+    const auto compatDibOpt = modules::image::ImageCodec::BuildCompatibleDib(decoded.image);
+    if (!compatDibOpt.has_value()) {
+        return PasteOutcome::WriteFailed;
+    }
+
+    GlobalMemGuard pngMem = allocGlobalCopy(pngView);
+    if (pngMem.Get() == nullptr) {
+        return PasteOutcome::WriteFailed;
+    }
+
+    GlobalMemGuard mimePngMem;
+    if (fmtMimePng_ != 0) {
+        mimePngMem = allocGlobalCopy(pngView);
+    }
+
+    GlobalMemGuard compatDibMem = allocGlobalCopy(*compatDibOpt);
+    if (compatDibMem.Get() == nullptr) {
+        return PasteOutcome::WriteFailed;
     }
 
     GlobalMemGuard markerMem;
@@ -996,7 +1003,7 @@ PasteOutcome Win32ClipboardMonitor::WriteImageAndOptionallyPaste(std::span<const
             std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(&token), sizeof(token)));
     }
 
-    // 2. 退避打开剪贴板并原子写入原图载荷与兼容位图
+    // 2. 退避打开剪贴板并原子写入无损 PNG（PNG + image/png）与标准兼容 CF_DIB
     bool writeSucceeded = false;
     DWORD writtenSeq = 0;
     for (int attempt = 0; attempt < kMaxRetryCount; ++attempt) {
@@ -1010,39 +1017,21 @@ PasteOutcome Win32ClipboardMonitor::WriteImageAndOptionallyPaste(std::span<const
             return PasteOutcome::WriteFailed;
         }
 
-        if (format == modules::image::ImagePayloadFormat::Png) {
-            if (fmtPng_ == 0 || SetClipboardData(fmtPng_, primaryMem.Get()) == nullptr) {
-                return PasteOutcome::WriteFailed;
-            }
-            primaryMem.Release();
-
-            if (fmtMimePng_ != 0 && mimePngMem.Get() != nullptr) {
-                if (SetClipboardData(fmtMimePng_, mimePngMem.Get()) != nullptr) {
-                    mimePngMem.Release();
-                }
-            }
-
-            if (SetClipboardData(CF_DIB, compatDibMem.Get()) == nullptr) {
-                return PasteOutcome::WriteFailed;
-            }
-            compatDibMem.Release();
-        } else if (format == modules::image::ImagePayloadFormat::DibV5) {
-            if (SetClipboardData(CF_DIBV5, primaryMem.Get()) == nullptr) {
-                return PasteOutcome::WriteFailed;
-            }
-            primaryMem.Release();
-
-            if (compatDibMem.Get() != nullptr) {
-                if (SetClipboardData(CF_DIB, compatDibMem.Get()) != nullptr) {
-                    compatDibMem.Release();
-                }
-            }
-        } else {
-            if (SetClipboardData(CF_DIB, primaryMem.Get()) == nullptr) {
-                return PasteOutcome::WriteFailed;
-            }
-            primaryMem.Release();
+        if (fmtPng_ == 0 || SetClipboardData(fmtPng_, pngMem.Get()) == nullptr) {
+            return PasteOutcome::WriteFailed;
         }
+        pngMem.Release();
+
+        if (fmtMimePng_ != 0 && mimePngMem.Get() != nullptr) {
+            if (SetClipboardData(fmtMimePng_, mimePngMem.Get()) != nullptr) {
+                mimePngMem.Release();
+            }
+        }
+
+        if (SetClipboardData(CF_DIB, compatDibMem.Get()) == nullptr) {
+            return PasteOutcome::WriteFailed;
+        }
+        compatDibMem.Release();
 
         if (fmtSelfMarker_ != 0 && markerMem.Get() != nullptr) {
             if (SetClipboardData(fmtSelfMarker_, markerMem.Get()) != nullptr) {

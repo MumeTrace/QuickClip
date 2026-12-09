@@ -175,6 +175,86 @@ QC_TEST(DibV5TransparencyAndTopDownBottomUpPixels) {
 }
 
 /**
+ * @brief 回归验证 Windows 合成 CF_DIBV5（124B 头 + BI_BITFIELDS + aMask=0 + 额外 12B 重复 RGB 掩码）
+ *        解码像素不发生 3 像素偏移、Alpha 正确置 255，且回写用 PNG 与 24bpp CF_DIB 往返像素无损
+ */
+QC_TEST(WindowsSynthesizedDibV5WithExtra12ByteMasksAndPngWriteback) {
+    BITMAPV5HEADER hdr{};
+    hdr.bV5Size = sizeof(BITMAPV5HEADER);  // 124
+    hdr.bV5Width = 2;
+    hdr.bV5Height = 2;  // 底行优先
+    hdr.bV5Planes = 1;
+    hdr.bV5BitCount = 32;
+    hdr.bV5Compression = BI_BITFIELDS;
+    hdr.bV5RedMask = 0x00FF0000U;
+    hdr.bV5GreenMask = 0x0000FF00U;
+    hdr.bV5BlueMask = 0x000000FFU;
+    hdr.bV5AlphaMask = 0x00000000U;  // Windows 合成截图常见情况：Alpha 掩码为 0
+    hdr.bV5SizeImage = 16;
+
+    // 布局：124B BITMAPV5HEADER + 12B 重复 RGB 掩码 + 16B 像素（2x2 BGRA，底行优先）
+    std::vector<std::uint8_t> raw(sizeof(BITMAPV5HEADER) + 12U + 16U, 0);
+    std::memcpy(raw.data(), &hdr, sizeof(BITMAPV5HEADER));
+
+    const std::uint32_t dupMasks[3] = {0x00FF0000U, 0x0000FF00U, 0x000000FFU};
+    std::memcpy(raw.data() + sizeof(BITMAPV5HEADER), dupMasks, sizeof(dupMasks));
+
+    // 底行 (y=1): (11,22,33), (44,55,66)；顶行 (y=0): (101,102,103), (201,202,203)，故意将源 Alpha 字节设为 0
+    const std::uint8_t bottomRowBgra[8] = {33, 22, 11, 0, 66, 55, 44, 0};
+    const std::uint8_t topRowBgra[8] = {103, 102, 101, 0, 203, 202, 201, 0};
+    std::uint8_t* px = raw.data() + sizeof(BITMAPV5HEADER) + 12U;
+    std::memcpy(px + 0, bottomRowBgra, 8);
+    std::memcpy(px + 8, topRowBgra, 8);
+
+    // 1. 读头检查
+    const auto inspect = ImageCodec::InspectHeader(raw, ImagePayloadFormat::DibV5);
+    QC_ASSERT_TRUE(inspect.valid);
+    QC_ASSERT_EQ(2U, inspect.header.width);
+    QC_ASSERT_EQ(2U, inspect.header.height);
+    QC_ASSERT_FALSE(inspect.header.hasAlpha);
+
+    // 2. 解码必须准确跳过 12B 掩码，从偏移 136 读取像素，且不透明像素 Alpha 为 255
+    const auto decoded = ImageCodec::ValidateAndDecode(raw, ImagePayloadFormat::DibV5);
+    QC_ASSERT_TRUE(decoded.success);
+    QC_ASSERT_EQ(static_cast<std::size_t>(16), decoded.image.rgba.size());
+
+    // 顶行 (0,0) = (101,102,103,255), (1,0) = (201,202,203,255)
+    QC_ASSERT_EQ(101U, static_cast<unsigned>(decoded.image.rgba[0]));
+    QC_ASSERT_EQ(102U, static_cast<unsigned>(decoded.image.rgba[1]));
+    QC_ASSERT_EQ(103U, static_cast<unsigned>(decoded.image.rgba[2]));
+    QC_ASSERT_EQ(255U, static_cast<unsigned>(decoded.image.rgba[3]));
+    QC_ASSERT_EQ(201U, static_cast<unsigned>(decoded.image.rgba[4]));
+    QC_ASSERT_EQ(202U, static_cast<unsigned>(decoded.image.rgba[5]));
+    QC_ASSERT_EQ(203U, static_cast<unsigned>(decoded.image.rgba[6]));
+    QC_ASSERT_EQ(255U, static_cast<unsigned>(decoded.image.rgba[7]));
+    // 底行 (0,1) = (11,22,33,255), (1,1) = (44,55,66,255)
+    QC_ASSERT_EQ(11U, static_cast<unsigned>(decoded.image.rgba[8]));
+    QC_ASSERT_EQ(22U, static_cast<unsigned>(decoded.image.rgba[9]));
+    QC_ASSERT_EQ(33U, static_cast<unsigned>(decoded.image.rgba[10]));
+    QC_ASSERT_EQ(255U, static_cast<unsigned>(decoded.image.rgba[11]));
+    QC_ASSERT_EQ(44U, static_cast<unsigned>(decoded.image.rgba[12]));
+    QC_ASSERT_EQ(55U, static_cast<unsigned>(decoded.image.rgba[13]));
+    QC_ASSERT_EQ(66U, static_cast<unsigned>(decoded.image.rgba[14]));
+    QC_ASSERT_EQ(255U, static_cast<unsigned>(decoded.image.rgba[15]));
+
+    // 3. 回写链路：转 PNG 与兼容 24bpp CF_DIB 后再解码，像素与不透明度均保持无损一致
+    const auto pngOpt = ImageCodec::EncodeRgbaToPng(decoded.image);
+    QC_ASSERT_TRUE(pngOpt.has_value());
+    const auto decPng = ImageCodec::ValidateAndDecode(*pngOpt, ImagePayloadFormat::Png);
+    QC_ASSERT_TRUE(decPng.success);
+    QC_ASSERT_EQ(decoded.image.rgba, decPng.image.rgba);
+
+    const auto compatDibOpt = ImageCodec::BuildCompatibleDib(decoded.image);
+    QC_ASSERT_TRUE(compatDibOpt.has_value());
+    const auto compatInspect = ImageCodec::InspectHeader(*compatDibOpt, ImagePayloadFormat::Dib);
+    QC_ASSERT_TRUE(compatInspect.valid);
+    QC_ASSERT_EQ(24U, compatInspect.header.bitCount);
+    const auto decCompat = ImageCodec::ValidateAndDecode(*compatDibOpt, ImagePayloadFormat::Dib);
+    QC_ASSERT_TRUE(decCompat.success);
+    QC_ASSERT_EQ(decoded.image.rgba, decCompat.image.rgba);
+}
+
+/**
  * @brief 验证 24bpp stride 对齐解码、无损 PNG 编解码往返、兼容 DIB 构造与等比缩略图
  */
 QC_TEST(StridePaddingPngRoundTripCompatDibAndThumbnail) {

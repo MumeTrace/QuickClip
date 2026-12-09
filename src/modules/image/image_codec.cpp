@@ -238,6 +238,19 @@ bool ParseAndValidateDibLayout(std::span<const std::uint8_t> rawBytes,
         return false;
     }
     const std::uint64_t pixelBytes = rowStride * static_cast<std::uint64_t>(height);
+
+    // Windows 合成 CF_DIBV5（BI_BITFIELDS）时会在 124 字节头后额外附带 12 字节重复 RGB 掩码，需跳过定位真实像素起点
+    if (biSize >= 56U && biCompression == kDibBiBitfields && paletteEntries == 0U &&
+        rawBytes.size() >= cursor + 12U &&
+        static_cast<std::uint64_t>(rawBytes.size() - cursor - 12U) >= pixelBytes) {
+        const std::uint32_t dupR = ReadLeU32(p + cursor);
+        const std::uint32_t dupG = ReadLeU32(p + cursor + 4);
+        const std::uint32_t dupB = ReadLeU32(p + cursor + 8);
+        if (dupR == rMask && dupG == gMask && dupB == bMask) {
+            cursor += 12U;
+        }
+    }
+
     if (pixelBytes > static_cast<std::uint64_t>(rawBytes.size() - cursor)) {
         outSkipReason = core::SkipReason::InvalidEncoding;
         return false;
@@ -253,7 +266,8 @@ bool ParseAndValidateDibLayout(std::span<const std::uint8_t> rawBytes,
     outLayout.header.height = height;
     outLayout.header.bitCount = biBitCount;
     outLayout.header.topDown = topDown;
-    outLayout.header.hasAlpha = (biBitCount == 32U) && (aMask != 0U || biSize >= 108U);
+    outLayout.header.hasAlpha = (biBitCount == 32U) &&
+                                ((biCompression == kDibBiBitfields) ? (aMask != 0U) : (aMask != 0U || biSize >= 108U));
     outLayout.headerSize = biSize;
     outLayout.compression = biCompression;
     outLayout.paletteOffset = paletteOffset;
