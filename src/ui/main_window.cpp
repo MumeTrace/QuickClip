@@ -949,8 +949,25 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     const float enterLiftY = (1.0f - enterT) * 12.0f * dpiScale;
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(viewport->WorkSize);
+    const ImVec2 bodyPos(viewport->WorkPos.x + ctx.frameInsetLeft, viewport->WorkPos.y + ctx.frameInsetTop);
+    const ImVec2 bodySize(
+        std::max(120.0f, viewport->WorkSize.x - ctx.frameInsetLeft - ctx.frameInsetRight),
+        std::max(120.0f, viewport->WorkSize.y - ctx.frameInsetTop - ctx.frameInsetBottom));
+    const float windowRounding = ctx.windowCornerRadius;
+
+    if (ctx.compositionTransparent && ctx.windowShadowEnabled) {
+        DrawWindowOuterShadow(
+            ImGui::GetBackgroundDrawList(),
+            bodyPos,
+            ImVec2(bodyPos.x + bodySize.x, bodyPos.y + bodySize.y),
+            windowRounding,
+            dpiScale,
+            ctx.windowFocused,
+            palette);
+    }
+
+    ImGui::SetNextWindowPos(bodyPos);
+    ImGui::SetNextWindowSize(bodySize);
 
     constexpr ImGuiWindowFlags kRootFlags =
         ImGuiWindowFlags_NoTitleBar |
@@ -966,7 +983,7 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     const bool hasWallpaper = wpView.ready && wpView.srv != nullptr;
 
     ImGui::PushStyleColor(ImGuiCol_WindowBg, hasWallpaper ? ImVec4(0.0f, 0.0f, 0.0f, 0.0f) : palette.mainWindowBg);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, windowRounding);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * dpiScale, 10.0f * dpiScale));
     ImGui::Begin("QuickClipMainRoot", nullptr, kRootFlags);
@@ -976,7 +993,7 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     const ImVec2 winMax(winMin.x + winSize.x, winMin.y + winSize.y);
     ImDrawList* bgDl = ImGui::GetWindowDrawList();
     if (hasWallpaper) {
-        WallpaperManager::DrawWallpaperWithScrim(bgDl, winMin, winMax, wpView, wallpaperConfig_, palette, 0.0f);
+        WallpaperManager::DrawWallpaperWithScrim(bgDl, winMin, winMax, wpView, wallpaperConfig_, palette, windowRounding);
     }
 
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, enterAlpha);
@@ -1298,13 +1315,14 @@ void MainWindow::Render(FrameRenderContext& ctx) {
         ImGui::GetForegroundDrawList(), winMin, winMax, palette.rippleColor, ctx.nowUs, ctx.hasActiveAnimation);
 
     if (ctx.borderless) {
-        ImGui::GetForegroundDrawList()->AddRect(
-            ImVec2(winMin.x + 0.5f, winMin.y + 0.5f),
-            ImVec2(winMax.x - 0.5f, winMax.y - 0.5f),
-            ImGui::ColorConvertFloat4ToU32(ctx.windowFocused ? palette.focusOutline : palette.unfocusedOutline),
-            0.0f,
-            0,
-            ctx.windowFocused ? 1.5f : 1.0f);
+        DrawWindowRefinedBorder(
+            ImGui::GetForegroundDrawList(),
+            winMin,
+            winMax,
+            windowRounding,
+            ctx.windowFocused,
+            hasWallpaper,
+            palette);
     }
 
     ImGui::PopStyleVar(1);  // enterAlpha

@@ -14,6 +14,8 @@
 #pragma once
 
 #include <d3d11.h>
+#include <dcomp.h>
+#include <dxgi1_3.h>
 #include <windows.h>
 
 #include <cstdint>
@@ -51,6 +53,17 @@ struct FrameRenderContext {
     bool windowFocused = true;
     /** 当前是否启用了无边框模式（决定是否显示自绘顶栏拖拽与关闭按钮） */
     bool borderless = true;
+    /** 当前是否启用了 DirectComposition 逐像素透明外框合成 */
+    bool compositionTransparent = false;
+    /** 当前是否启用了窗口柔和投影与微圆角 */
+    bool windowShadowEnabled = true;
+    /** 透明外框为外投影预留的四向内缩像素（非透明或关闭阴影时为 0） */
+    float frameInsetLeft = 0.0f;
+    float frameInsetTop = 0.0f;
+    float frameInsetRight = 0.0f;
+    float frameInsetBottom = 0.0f;
+    /** 窗口主体外缘微圆角半径（物理像素，默认 6px * dpiScale，关闭阴影时为 0） */
+    float windowCornerRadius = 0.0f;
     /** 当前窗口 DPI 缩放倍率（1.0 = 96 DPI） */
     float dpiScale = 1.0f;
     /** 当前解析后的语义调色板 */
@@ -227,10 +240,12 @@ private:
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     bool CreateDeviceD3D(HWND hwnd);
+    bool CreateCompositionSwapChain(HWND hwnd);
     void CleanupDeviceD3D() noexcept;
     bool RecoverDeviceD3D();
     void CreateRenderTarget();
     void CleanupRenderTarget() noexcept;
+    void ComputeShadowInsetsPx(int& left, int& top, int& right, int& bottom) const noexcept;
 
     void LoadFontsForScale(float dpiScale);
     void RefreshSystemThemeAndDwm() noexcept;
@@ -254,6 +269,12 @@ private:
     ID3D11DeviceContext* d3dDeviceContext_ = nullptr;
     IDXGISwapChain* swapChain_ = nullptr;
     ID3D11RenderTargetView* mainRenderTargetView_ = nullptr;
+    IDCompositionDevice* dcompDevice_ = nullptr;
+    IDCompositionTarget* dcompTarget_ = nullptr;
+    IDCompositionVisual* dcompVisual_ = nullptr;
+    IDCompositionEffectGroup* dcompEffectGroup_ = nullptr;
+    bool compositionActive_ = false;
+    bool noRedirectionBitmap_ = false;
 
     bool imguiInitialized_ = false;
     bool visible_ = false;

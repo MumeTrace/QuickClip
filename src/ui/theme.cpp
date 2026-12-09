@@ -511,6 +511,87 @@ void DrawGlassTooltip(const UiThemePalette& palette,
     ImGui::PopStyleVar(3);
 }
 
+void DrawWindowOuterShadow(ImDrawList* drawList,
+                           const ImVec2& bodyMin,
+                           const ImVec2& bodyMax,
+                           float cornerRadius,
+                           float dpiScale,
+                           bool focused,
+                           const UiThemePalette& palette) noexcept {
+    if (drawList == nullptr || palette.isHighContrast) {
+        return;
+    }
+
+    // 6 层柔和扩散阴影，略微向下偏移模拟自然悬浮层次（失焦时减弱深度）
+    const float focusScale = focused ? 1.0f : 0.62f;
+    const float darkBoost = palette.isDark ? 1.18f : 0.92f;
+    static constexpr float kSpreadPx[6] = {9.5f, 7.2f, 5.2f, 3.6f, 2.2f, 1.0f};
+    static constexpr float kOffsetYPx[6] = {3.2f, 2.5f, 1.8f, 1.2f, 0.7f, 0.3f};
+    static constexpr float kBaseAlpha[6] = {0.022f, 0.032f, 0.044f, 0.058f, 0.074f, 0.095f};
+
+    for (int i = 0; i < 6; ++i) {
+        const float spread = kSpreadPx[i] * dpiScale;
+        const float dy = kOffsetYPx[i] * dpiScale;
+        const float alpha = std::clamp(kBaseAlpha[i] * focusScale * darkBoost, 0.0f, 0.24f);
+        const ImVec2 sMin(bodyMin.x - spread, bodyMin.y - spread * 0.72f + dy);
+        const ImVec2 sMax(bodyMax.x + spread, bodyMax.y + spread * 0.95f + dy);
+        const float r = (cornerRadius > 0.5f) ? (cornerRadius + spread * 0.65f) : (spread * 0.45f);
+        drawList->AddRectFilled(
+            sMin,
+            sMax,
+            ImGui::ColorConvertFloat4ToU32(ImVec4(0.01f, 0.02f, 0.04f, alpha)),
+            r);
+    }
+}
+
+void DrawWindowRefinedBorder(ImDrawList* drawList,
+                             const ImVec2& bodyMin,
+                             const ImVec2& bodyMax,
+                             float cornerRadius,
+                             bool focused,
+                             bool hasWallpaper,
+                             const UiThemePalette& palette) noexcept {
+    if (drawList == nullptr) {
+        return;
+    }
+
+    if (palette.isHighContrast) {
+        drawList->AddRect(
+            ImVec2(bodyMin.x + 0.5f, bodyMin.y + 0.5f),
+            ImVec2(bodyMax.x - 0.5f, bodyMax.y - 0.5f),
+            ImGui::ColorConvertFloat4ToU32(focused ? palette.focusOutline : palette.unfocusedOutline),
+            cornerRadius,
+            0,
+            focused ? 1.5f : 1.0f);
+        return;
+    }
+
+    // 1. 最外圈 1px 细腻对比边，确保在浅色/亮色桌面背景下边界依然干净利落
+    const ImVec4 outerEdge = (palette.isDark || hasWallpaper)
+                                 ? ImVec4(0.02f, 0.03f, 0.06f, focused ? 0.52f : 0.34f)
+                                 : ImVec4(0.08f, 0.12f, 0.20f, focused ? 0.20f : 0.12f);
+    drawList->AddRect(
+        ImVec2(bodyMin.x + 0.5f, bodyMin.y + 0.5f),
+        ImVec2(bodyMax.x - 0.5f, bodyMax.y - 0.5f),
+        ImGui::ColorConvertFloat4ToU32(outerEdge),
+        cornerRadius,
+        0,
+        1.0f);
+
+    // 2. 内缩 1px 的微光玻璃折射边，替代原先突兀的亮蓝直角框
+    const ImVec4 innerRim = (palette.isDark || hasWallpaper)
+                                ? ImVec4(1.00f, 1.00f, 1.00f, focused ? 0.18f : 0.09f)
+                                : ImVec4(1.00f, 1.00f, 1.00f, focused ? 0.72f : 0.45f);
+    const float innerR = std::max(0.0f, cornerRadius - 1.0f);
+    drawList->AddRect(
+        ImVec2(bodyMin.x + 1.5f, bodyMin.y + 1.5f),
+        ImVec2(bodyMax.x - 1.5f, bodyMax.y - 1.5f),
+        ImGui::ColorConvertFloat4ToU32(innerRim),
+        innerR,
+        0,
+        1.0f);
+}
+
 PopupWindowPoint ComputePopupWindowPosition(core::WindowPositionMode mode,
                                             int cursorX,
                                             int cursorY,

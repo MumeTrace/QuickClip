@@ -29,7 +29,8 @@ namespace {
 
 constexpr int kDefaultLogicalWidth = 360;
 constexpr int kDefaultLogicalHeight = 520;
-constexpr int kResizeBorderPx = 4;
+constexpr int kResizeBorderPx = 5;
+constexpr float kSubtleWindowCornerLogicalPx = 6.0f;
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 constexpr DWORD kDwmUseImmersiveDarkMode = 20;
@@ -122,10 +123,13 @@ bool Dx11Window::Create(HINSTANCE instance,
         return false;
     }
 
-    const DWORD style = appearance_.borderlessWindow
-                            ? (WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX)
+    const bool tryComposition = appearance_.borderlessWindow;
+    const DWORD style = tryComposition
+                            ? (WS_POPUP | WS_MINIMIZEBOX)
                             : (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX);
-    const DWORD exStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    const DWORD exStyle = tryComposition
+                              ? (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP)
+                              : (WS_EX_TOPMOST | WS_EX_TOOLWINDOW);
     const SIZE initSize = ComputePhysicalWindowSize(logicalWidth_, logicalHeight_, style, exStyle, 96U);
 
     hwnd_ = CreateWindowExW(
@@ -146,16 +150,52 @@ bool Dx11Window::Create(HINSTANCE instance,
         return false;
     }
 
+    noRedirectionBitmap_ = tryComposition;
     dpi_ = QueryWindowDpi(hwnd_);
     dpiScale_ = static_cast<float>(dpi_) / 96.0f;
 
-    ApplyWindowStyleAndFrame();
-    ApplyWindowOpacity();
+    bool d3dReady = false;
+    if (tryComposition) {
+        d3dReady = CreateCompositionSwapChain(hwnd_);
+        if (!d3dReady) {
+            // 极老驱动不支持 DirectComposition 时，无感重建普通窗口并回退常规交换链
+            DestroyWindow(hwnd_);
+            hwnd_ = nullptr;
+            noRedirectionBitmap_ = false;
+            compositionActive_ = false;
+            const DWORD fbStyle = WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX;
+            const DWORD fbExStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+            const SIZE fbSize = ComputePhysicalWindowSize(logicalWidth_, logicalHeight_, fbStyle, fbExStyle, dpi_);
+            hwnd_ = CreateWindowExW(
+                fbExStyle,
+                app::SingleInstanceGuard::kMainWindowClassName,
+                L"QuickClip 剪贴板历史",
+                fbStyle,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                fbSize.cx,
+                fbSize.cy,
+                nullptr,
+                nullptr,
+                instance_,
+                this);
+            if (hwnd_ == nullptr) {
+                return false;
+            }
+            d3dReady = CreateDeviceD3D(hwnd_);
+        }
+    } else {
+        d3dReady = CreateDeviceD3D(hwnd_);
+    }
 
-    if (!CreateDeviceD3D(hwnd_)) {
+    if (!d3dReady) {
         Destroy();
         return false;
     }
+
+    ApplyWindowStyleAndFrame();
+    SetWindowSize(logicalWidth_, logicalHeight_);
+    ApplyWindowOpacity();
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -455,6 +495,20 @@ void Dx11Window::RequestRedraw() noexcept {
     scheduler_.MarkInputEvent();
 }
 
+void Dx11Window::ComputeShadowInsetsPx(int& left, int& top, int& right, int& bottom) const noexcept {
+    if (compositionActive_ && appearance_.enableWindowShadow) {
+        left = std::max(8, static_cast<int>(std::lround(10.0f * dpiScale_)));
+        right = left;
+        top = std::max(6, static_cast<int>(std::lround(8.0f * dpiScale_)));
+        bottom = std::max(10, static_cast<int>(std::lround(14.0f * dpiScale_)));
+    } else {
+        left = 0;
+        top = 0;
+        right = 0;
+        bottom = 0;
+    }
+}
+
 void Dx11Window::SetWindowSize(int logicalWidth, int logicalHeight) noexcept {
     logicalWidth_ = std::max(280, logicalWidth);
     logicalHeight_ = std::max(320, logicalHeight);
@@ -469,13 +523,21 @@ void Dx11Window::SetWindowSize(int logicalWidth, int logicalHeight) noexcept {
     const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
     SIZE phys = ComputePhysicalWindowSize(logicalWidth_, logicalHeight_, style, exStyle, dpi_);
 
-    // 确保不超过当前所在显示器工作区尺寸
+    int insetL = 0;
+    int insetT = 0;
+    int insetR = 0;
+    int insetB = 0;
+    ComputeShadowInsetsPx(insetL, insetT, insetR, insetB);
+    phys.cx += insetL + insetR;
+    phys.cy += insetT + insetB;
+
+    // 确保可见主体不超过当前所在显示器工作区尺寸
     HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};
     mi.cbSize = sizeof(MONITORINFO);
     if (GetMonitorInfoW(monitor, &mi)) {
-        const int maxW = std::max(300, static_cast<int>(mi.rcWork.right - mi.rcWork.left - 16));
-        const int maxH = std::max(340, static_cast<int>(mi.rcWork.bottom - mi.rcWork.top - 16));
+        const int maxW = std::max(300, static_cast<int>(mi.rcWork.right - mi.rcWork.left - 16)) + insetL + insetR;
+        const int maxH = std::max(340, static_cast<int>(mi.rcWork.bottom - mi.rcWork.top - 16)) + insetT + insetB;
         phys.cx = std::min<LONG>(phys.cx, maxW);
         phys.cy = std::min<LONG>(phys.cy, maxH);
     }
@@ -553,33 +615,44 @@ LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 
     switch (msg) {
         case WM_NCCALCSIZE:
-            // 无边框模式下移除标准非客户区边框，同时保留 WS_THICKFRAME 提供的圆角、阴影与缩放能力
-            if (appearance_.borderlessWindow && wParam == TRUE) {
+            // 无边框模式下移除标准非客户区边框，客户区铺满窗口
+            if ((compositionActive_ || appearance_.borderlessWindow) && wParam == TRUE) {
                 return 0;
             }
             break;
 
         case WM_NCHITTEST:
-            if (appearance_.borderlessWindow) {
+            if (compositionActive_ || appearance_.borderlessWindow) {
                 RECT rc{};
                 GetWindowRect(hwnd, &rc);
+                int insetL = 0;
+                int insetT = 0;
+                int insetR = 0;
+                int insetB = 0;
+                ComputeShadowInsetsPx(insetL, insetT, insetR, insetB);
+
+                const int bodyL = rc.left + insetL;
+                const int bodyT = rc.top + insetT;
+                const int bodyR = rc.right - insetR;
+                const int bodyB = rc.bottom - insetB;
                 const int x = GET_X_LPARAM(lParam);
                 const int y = GET_Y_LPARAM(lParam);
-                const int border = kResizeBorderPx;
+                const int border = std::max(kResizeBorderPx, static_cast<int>(std::lround(5.0f * dpiScale_)));
+                const int outerSlop = compositionActive_ ? std::max(3, border / 2) : 0;
 
-                const bool left = (x >= rc.left && x < rc.left + border);
-                const bool right = (x < rc.right && x >= rc.right - border);
-                const bool top = (y >= rc.top && y < rc.top + border);
-                const bool bottom = (y < rc.bottom && y >= rc.bottom - border);
+                const bool left = (x >= bodyL - outerSlop && x < bodyL + border);
+                const bool right = (x <= bodyR + outerSlop && x >= bodyR - border);
+                const bool top = (y >= bodyT - outerSlop && y < bodyT + border);
+                const bool bottom = (y <= bodyB + outerSlop && y >= bodyB - border);
 
                 if (top && left) return HTTOPLEFT;
                 if (top && right) return HTTOPRIGHT;
                 if (bottom && left) return HTBOTTOMLEFT;
                 if (bottom && right) return HTBOTTOMRIGHT;
-                if (left) return HTLEFT;
-                if (right) return HTRIGHT;
-                if (top) return HTTOP;
-                if (bottom) return HTBOTTOM;
+                if (left && y >= bodyT - outerSlop && y <= bodyB + outerSlop) return HTLEFT;
+                if (right && y >= bodyT - outerSlop && y <= bodyB + outerSlop) return HTRIGHT;
+                if (top && x >= bodyL - outerSlop && x <= bodyR + outerSlop) return HTTOP;
+                if (bottom && x >= bodyL - outerSlop && x <= bodyR + outerSlop) return HTBOTTOM;
                 return HTCLIENT;
             }
             break;
@@ -681,6 +754,120 @@ LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+bool Dx11Window::CreateCompositionSwapChain(HWND hwnd) {
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    const UINT width = static_cast<UINT>(std::max<LONG>(1, rc.right - rc.left));
+    const UINT height = static_cast<UINT>(std::max<LONG>(1, rc.bottom - rc.top));
+
+    const D3D_FEATURE_LEVEL featureLevels[2] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+    D3D_FEATURE_LEVEL achievedLevel{};
+
+    HRESULT hr = D3D11CreateDevice(
+        nullptr,
+        D3D_DRIVER_TYPE_HARDWARE,
+        nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        featureLevels,
+        2,
+        D3D11_SDK_VERSION,
+        &d3dDevice_,
+        &achievedLevel,
+        &d3dDeviceContext_);
+    if (FAILED(hr)) {
+        hr = D3D11CreateDevice(
+            nullptr,
+            D3D_DRIVER_TYPE_WARP,
+            nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            featureLevels,
+            2,
+            D3D11_SDK_VERSION,
+            &d3dDevice_,
+            &achievedLevel,
+            &d3dDeviceContext_);
+    }
+    if (FAILED(hr) || d3dDevice_ == nullptr || d3dDeviceContext_ == nullptr) {
+        CleanupDeviceD3D();
+        return false;
+    }
+
+    IDXGIDevice* dxgiDevice = nullptr;
+    IDXGIAdapter* dxgiAdapter = nullptr;
+    IDXGIFactory2* dxgiFactory = nullptr;
+    IDXGISwapChain1* swapChain1 = nullptr;
+
+    auto releaseTemps = [&]() {
+        if (swapChain1 != nullptr) swapChain1->Release();
+        if (dxgiFactory != nullptr) dxgiFactory->Release();
+        if (dxgiAdapter != nullptr) dxgiAdapter->Release();
+        if (dxgiDevice != nullptr) dxgiDevice->Release();
+    };
+
+    if (FAILED(d3dDevice_->QueryInterface(IID_PPV_ARGS(&dxgiDevice))) ||
+        FAILED(dxgiDevice->GetAdapter(&dxgiAdapter)) ||
+        FAILED(dxgiAdapter->GetParent(IID_PPV_ARGS(&dxgiFactory)))) {
+        releaseTemps();
+        CleanupDeviceD3D();
+        return false;
+    }
+
+    auto trySwapChain = [&](DXGI_SWAP_EFFECT effect) -> HRESULT {
+        DXGI_SWAP_CHAIN_DESC1 sd{};
+        sd.Width = width;
+        sd.Height = height;
+        sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        sd.Stereo = FALSE;
+        sd.SampleDesc.Count = 1;
+        sd.SampleDesc.Quality = 0;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 2;
+        sd.Scaling = DXGI_SCALING_STRETCH;
+        sd.SwapEffect = effect;
+        sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        return dxgiFactory->CreateSwapChainForComposition(d3dDevice_, &sd, nullptr, &swapChain1);
+    };
+
+    hr = trySwapChain(DXGI_SWAP_EFFECT_FLIP_DISCARD);
+    if (FAILED(hr)) {
+        hr = trySwapChain(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL);
+    }
+    if (FAILED(hr) || swapChain1 == nullptr) {
+        releaseTemps();
+        CleanupDeviceD3D();
+        return false;
+    }
+
+    swapChain_ = swapChain1;
+    swapChain_->AddRef();
+
+    if (FAILED(DCompositionCreateDevice(dxgiDevice, IID_PPV_ARGS(&dcompDevice_))) ||
+        FAILED(dcompDevice_->CreateTargetForHwnd(hwnd, TRUE, &dcompTarget_)) ||
+        FAILED(dcompDevice_->CreateVisual(&dcompVisual_)) ||
+        FAILED(dcompVisual_->SetContent(swapChain_)) ||
+        FAILED(dcompTarget_->SetRoot(dcompVisual_))) {
+        releaseTemps();
+        CleanupDeviceD3D();
+        return false;
+    }
+
+    if (SUCCEEDED(dcompDevice_->CreateEffectGroup(&dcompEffectGroup_)) && dcompEffectGroup_ != nullptr) {
+        dcompEffectGroup_->SetOpacity(std::clamp(appearance_.windowOpacity, 0.65f, 1.0f));
+        dcompVisual_->SetEffect(dcompEffectGroup_);
+    }
+
+    if (FAILED(dcompDevice_->Commit())) {
+        releaseTemps();
+        CleanupDeviceD3D();
+        return false;
+    }
+
+    releaseTemps();
+    compositionActive_ = true;
+    CreateRenderTarget();
+    return mainRenderTargetView_ != nullptr;
+}
+
 bool Dx11Window::CreateDeviceD3D(HWND hwnd) {
     const D3D_FEATURE_LEVEL featureLevels[2] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL achievedLevel{};
@@ -739,6 +926,24 @@ bool Dx11Window::CreateDeviceD3D(HWND hwnd) {
 
 void Dx11Window::CleanupDeviceD3D() noexcept {
     CleanupRenderTarget();
+    if (dcompEffectGroup_ != nullptr) {
+        dcompEffectGroup_->Release();
+        dcompEffectGroup_ = nullptr;
+    }
+    if (dcompVisual_ != nullptr) {
+        dcompVisual_->Release();
+        dcompVisual_ = nullptr;
+    }
+    if (dcompTarget_ != nullptr) {
+        dcompTarget_->Release();
+        dcompTarget_ = nullptr;
+    }
+    if (dcompDevice_ != nullptr) {
+        dcompDevice_->Release();
+        dcompDevice_ = nullptr;
+    }
+    compositionActive_ = false;
+
     if (swapChain_ != nullptr) {
         swapChain_->Release();
         swapChain_ = nullptr;
@@ -769,7 +974,8 @@ bool Dx11Window::RecoverDeviceD3D() {
     }
     CleanupDeviceD3D();
 
-    if (!CreateDeviceD3D(hwnd_)) {
+    const bool created = noRedirectionBitmap_ ? CreateCompositionSwapChain(hwnd_) : CreateDeviceD3D(hwnd_);
+    if (!created) {
         return false;
     }
 
@@ -886,6 +1092,27 @@ void Dx11Window::ApplyWindowStyleAndFrame() noexcept {
         return;
     }
 
+    if (noRedirectionBitmap_ || compositionActive_) {
+        // DirectComposition 逐像素透明窗口保持纯粹 WS_POPUP，避免 Win10 DWM 渲染生硬杂边
+        const DWORD targetStyle = WS_POPUP | WS_MINIMIZEBOX;
+        const DWORD currentStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
+        const DWORD visibleBit = currentStyle & WS_VISIBLE;
+        if ((currentStyle & ~WS_VISIBLE) != targetStyle) {
+            SetWindowLongPtrW(hwnd_, GWL_STYLE, static_cast<LONG_PTR>(targetStyle | visibleBit));
+        }
+        const BOOL useDark = palette_.isDark ? TRUE : FALSE;
+        DwmSetWindowAttribute(hwnd_, kDwmUseImmersiveDarkMode, &useDark, sizeof(useDark));
+        SetWindowPos(
+            hwnd_,
+            nullptr,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        return;
+    }
+
     const DWORD targetStyle = appearance_.borderlessWindow
                                   ? (WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX)
                                   : (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX);
@@ -918,6 +1145,14 @@ void Dx11Window::ApplyWindowStyleAndFrame() noexcept {
 
 void Dx11Window::ApplyWindowOpacity() noexcept {
     if (hwnd_ == nullptr) {
+        return;
+    }
+
+    if (compositionActive_) {
+        if (dcompEffectGroup_ != nullptr && dcompDevice_ != nullptr) {
+            dcompEffectGroup_->SetOpacity(std::clamp(appearance_.windowOpacity, 0.65f, 1.0f));
+            dcompDevice_->Commit();
+        }
         return;
     }
 
@@ -967,10 +1202,24 @@ void Dx11Window::RenderFrame(std::uint64_t nowUs) {
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
 
+    int insetL = 0;
+    int insetT = 0;
+    int insetR = 0;
+    int insetB = 0;
+    ComputeShadowInsetsPx(insetL, insetT, insetR, insetB);
+
     FrameRenderContext ctx;
     ctx.imeComposing = imeComposing_;
     ctx.windowFocused = windowFocused_;
-    ctx.borderless = appearance_.borderlessWindow;
+    ctx.borderless = compositionActive_ ? true : appearance_.borderlessWindow;
+    ctx.compositionTransparent = compositionActive_;
+    ctx.windowShadowEnabled = appearance_.enableWindowShadow;
+    ctx.frameInsetLeft = static_cast<float>(insetL);
+    ctx.frameInsetTop = static_cast<float>(insetT);
+    ctx.frameInsetRight = static_cast<float>(insetR);
+    ctx.frameInsetBottom = static_cast<float>(insetB);
+    ctx.windowCornerRadius =
+        (compositionActive_ && appearance_.enableWindowShadow) ? (kSubtleWindowCornerLogicalPx * dpiScale_) : 0.0f;
     ctx.dpiScale = dpiScale_;
     ctx.palette = &palette_;
     ctx.nowUs = nowUs;
@@ -1000,10 +1249,10 @@ void Dx11Window::RenderFrame(std::uint64_t nowUs) {
 
     ImGui::Render();
     const float clearColor[4] = {
-        palette_.mainWindowBg.x,
-        palette_.mainWindowBg.y,
-        palette_.mainWindowBg.z,
-        1.00f
+        compositionActive_ ? 0.0f : palette_.mainWindowBg.x,
+        compositionActive_ ? 0.0f : palette_.mainWindowBg.y,
+        compositionActive_ ? 0.0f : palette_.mainWindowBg.z,
+        compositionActive_ ? 0.0f : 1.00f
     };
     d3dDeviceContext_->OMSetRenderTargets(1, &mainRenderTargetView_, nullptr);
     d3dDeviceContext_->ClearRenderTargetView(mainRenderTargetView_, clearColor);
@@ -1036,12 +1285,18 @@ void Dx11Window::PositionWindowForShow() noexcept {
 
     const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
     const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
-    SIZE phys = ComputePhysicalWindowSize(logicalWidth_, logicalHeight_, style, exStyle, dpi_);
+    SIZE bodyPhys = ComputePhysicalWindowSize(logicalWidth_, logicalHeight_, style, exStyle, dpi_);
 
-    const int maxW = std::max(300, static_cast<int>(mi.rcWork.right - mi.rcWork.left - 16));
-    const int maxH = std::max(340, static_cast<int>(mi.rcWork.bottom - mi.rcWork.top - 16));
-    phys.cx = std::min<LONG>(phys.cx, maxW);
-    phys.cy = std::min<LONG>(phys.cy, maxH);
+    const int maxBodyW = std::max(300, static_cast<int>(mi.rcWork.right - mi.rcWork.left - 16));
+    const int maxBodyH = std::max(340, static_cast<int>(mi.rcWork.bottom - mi.rcWork.top - 16));
+    bodyPhys.cx = std::min<LONG>(bodyPhys.cx, maxBodyW);
+    bodyPhys.cy = std::min<LONG>(bodyPhys.cy, maxBodyH);
+
+    int insetL = 0;
+    int insetT = 0;
+    int insetR = 0;
+    int insetB = 0;
+    ComputeShadowInsetsPx(insetL, insetT, insetR, insetB);
 
     const int offsetPx = std::max(8, static_cast<int>(std::lround(12.0f * dpiScale_)));
     const PopupWindowPoint pos = ComputePopupWindowPosition(
@@ -1052,11 +1307,18 @@ void Dx11Window::PositionWindowForShow() noexcept {
         mi.rcWork.top,
         mi.rcWork.right,
         mi.rcWork.bottom,
-        phys.cx,
-        phys.cy,
+        bodyPhys.cx,
+        bodyPhys.cy,
         offsetPx);
 
-    SetWindowPos(hwnd_, HWND_TOPMOST, pos.x, pos.y, phys.cx, phys.cy, SWP_NOACTIVATE);
+    SetWindowPos(
+        hwnd_,
+        HWND_TOPMOST,
+        pos.x - insetL,
+        pos.y - insetT,
+        bodyPhys.cx + insetL + insetR,
+        bodyPhys.cy + insetT + insetB,
+        SWP_NOACTIVATE);
 }
 
 }  // namespace quickclip::ui

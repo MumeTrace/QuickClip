@@ -1,14 +1,16 @@
 /**
  * @file hotkey_manager.cpp
- * @brief 全局快捷键注册、Win+V 精准钩子接管与冲突降级实现
+ * @brief 全局快捷键注册、Win+V 独立线程低级钩子接管与冲突降级实现
  * @author MumeTrace
- * @date 2026-12-08
+ * @date 2026-12-09
  */
 
 #include "hotkey/hotkey_manager.h"
 
 #include <algorithm>
 #include <cctype>
+#include <condition_variable>
+#include <mutex>
 #include <sstream>
 
 #include "core/exceptions.h"
@@ -22,9 +24,6 @@ namespace {
 
 /**
  * @brief 将 ASCII 令牌修剪空白并转为大写
- *
- * @param token 原始字符串
- * @return 大写修剪后的字符串
  */
 std::string NormalizeTokenUpper(std::string_view token) {
     std::size_t begin = 0;
@@ -44,10 +43,7 @@ std::string NormalizeTokenUpper(std::string_view token) {
 }
 
 /**
- * @brief 判断指定虚拟键当前是否处于按下状态
- *
- * @param vk 虚拟键码
- * @return true 当前被按下
+ * @brief 判断指定虚拟键当前是否处于异步按下状态
  */
 bool IsKeyDownAsync(int vk) noexcept {
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -98,6 +94,25 @@ bool HotkeyManager::ParseHotkey(std::string_view hotkeyText, HotkeySpec& outSpec
     return true;
 }
 
+bool HotkeyManager::EvaluateModifierDown(bool& trackedDown,
+                                         std::uint64_t lastDownTickMs,
+                                         std::uint64_t nowTickMs,
+                                         bool asyncDown) noexcept {
+    if (asyncDown) {
+        return true;
+    }
+    if (!trackedDown) {
+        return false;
+    }
+    // 快按连击时 GetAsyncKeyState 可能短时滞后；超过容忍窗口仍为未按下说明松键在提权窗口丢失，自动自愈
+    const std::uint64_t elapsed = (nowTickMs >= lastDownTickMs) ? (nowTickMs - lastDownTickMs) : 0ULL;
+    if (elapsed <= kFastTapGraceMs) {
+        return true;
+    }
+    trackedDown = false;
+    return false;
+}
+
 bool HotkeyManager::ShouldInterceptWinVPress(UINT vkCode,
                                              bool isKeyDown,
                                              bool winDown,
@@ -113,13 +128,24 @@ bool HotkeyManager::ShouldInterceptWinVPress(UINT vkCode,
 }
 
 void HotkeyManager::SuppressStartMenuOnWinRelease() noexcept {
-    // 注入一个未分配功能的虚拟键抬起事件，使 Windows 认为 Win 键参与了有效组合，
-    // 从而在随后松开 Win 键时不会误弹出开始菜单（单按 Win 键时不会执行此路径）
+    // 在钩子回调外注入未分配功能的虚拟键抬起事件，使 Windows 认为 Win 键参与了组合键，
+    // 从而在随后松开 Win 键时不会误弹出开始菜单（单按 Win 键不会进入此路径）
     INPUT input{};
     input.type = INPUT_KEYBOARD;
     input.ki.wVk = 0xFF;
     input.ki.dwFlags = KEYEVENTF_KEYUP;
     SendInput(1, &input, sizeof(INPUT));
+}
+
+void HotkeyManager::ResetModifierTracking() noexcept {
+    lWin_ = {};
+    rWin_ = {};
+    lCtrl_ = {};
+    rCtrl_ = {};
+    lAlt_ = {};
+    rAlt_ = {};
+    lShift_ = {};
+    rShift_ = {};
 }
 
 LRESULT CALLBACK HotkeyManager::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
@@ -130,19 +156,88 @@ LRESULT CALLBACK HotkeyManager::LowLevelKeyboardProc(int nCode, WPARAM wParam, L
             const bool isKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
             const bool isKeyUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
             const bool isInjected = (kb->flags & LLKHF_INJECTED) != 0;
+            const std::uint64_t nowMs = GetTickCount64();
 
+            // 1. 实时追踪物理修饰键按下/抬起，避免快按 Win+V 时 GetAsyncKeyState 更新滞后漏截
+            if (!isInjected) {
+                auto updateTracked = [&](TrackedKeyState& state) {
+                    if (isKeyDown) {
+                        state.down = true;
+                        state.lastDownMs = nowMs;
+                    } else if (isKeyUp) {
+                        state.down = false;
+                    }
+                };
+
+                switch (kb->vkCode) {
+                    case VK_LWIN:
+                        updateTracked(owner->lWin_);
+                        if (isKeyUp) {
+                            owner->suppressNextVKeyUp_.store(false, std::memory_order_release);
+                        }
+                        break;
+                    case VK_RWIN:
+                        updateTracked(owner->rWin_);
+                        if (isKeyUp) {
+                            owner->suppressNextVKeyUp_.store(false, std::memory_order_release);
+                        }
+                        break;
+                    case VK_LCONTROL:
+                        updateTracked(owner->lCtrl_);
+                        break;
+                    case VK_RCONTROL:
+                        updateTracked(owner->rCtrl_);
+                        break;
+                    case VK_LMENU:
+                        updateTracked(owner->lAlt_);
+                        break;
+                    case VK_RMENU:
+                        updateTracked(owner->rAlt_);
+                        break;
+                    case VK_LSHIFT:
+                        updateTracked(owner->lShift_);
+                        break;
+                    case VK_RSHIFT:
+                        updateTracked(owner->rShift_);
+                        break;
+                    default:
+                        break;
+                }
+            }
+
+            // 2. 精准匹配纯 Win+V 按下与对应 V 抬起
             if (kb->vkCode == 'V') {
                 if (isKeyDown) {
-                    const bool winDown = IsKeyDownAsync(VK_LWIN) || IsKeyDownAsync(VK_RWIN);
-                    const bool ctrlDown = IsKeyDownAsync(VK_CONTROL);
-                    const bool altDown = IsKeyDownAsync(VK_MENU);
-                    const bool shiftDown = IsKeyDownAsync(VK_SHIFT);
+                    const bool lWinDown = EvaluateModifierDown(
+                        owner->lWin_.down, owner->lWin_.lastDownMs, nowMs, IsKeyDownAsync(VK_LWIN));
+                    const bool rWinDown = EvaluateModifierDown(
+                        owner->rWin_.down, owner->rWin_.lastDownMs, nowMs, IsKeyDownAsync(VK_RWIN));
+                    const bool winDown = lWinDown || rWinDown;
+
+                    const bool ctrlDown =
+                        EvaluateModifierDown(
+                            owner->lCtrl_.down, owner->lCtrl_.lastDownMs, nowMs, IsKeyDownAsync(VK_LCONTROL)) ||
+                        EvaluateModifierDown(
+                            owner->rCtrl_.down, owner->rCtrl_.lastDownMs, nowMs, IsKeyDownAsync(VK_RCONTROL));
+                    const bool altDown =
+                        EvaluateModifierDown(
+                            owner->lAlt_.down, owner->lAlt_.lastDownMs, nowMs, IsKeyDownAsync(VK_LMENU)) ||
+                        EvaluateModifierDown(
+                            owner->rAlt_.down, owner->rAlt_.lastDownMs, nowMs, IsKeyDownAsync(VK_RMENU));
+                    const bool shiftDown =
+                        EvaluateModifierDown(
+                            owner->lShift_.down, owner->lShift_.lastDownMs, nowMs, IsKeyDownAsync(VK_LSHIFT)) ||
+                        EvaluateModifierDown(
+                            owner->rShift_.down, owner->rShift_.lastDownMs, nowMs, IsKeyDownAsync(VK_RSHIFT));
 
                     if (ShouldInterceptWinVPress(
                             kb->vkCode, true, winDown, ctrlDown, altDown, shiftDown, isInjected)) {
-                        // 避免按住 V 重复触发：仅首次按下唤出，按住期间的重复按键静默吞掉
+                        // 仅首次按下唤出，按住期间的重复按键静默吞掉；回调内不调用 SendInput 防止重入
                         if (!owner->suppressNextVKeyUp_.exchange(true, std::memory_order_acq_rel)) {
-                            SuppressStartMenuOnWinRelease();
+                            const DWORD hookTid = owner->hookThreadId_.load(std::memory_order_acquire);
+                            if (hookTid != 0) {
+                                PostThreadMessageW(hookTid, kThreadSuppressStartMenuMsg, 0, 0);
+                            }
                             PostMessageW(owner->hwnd_, kHookTriggeredMessage, 0, 0);
                         }
                         return 1;
@@ -155,6 +250,85 @@ LRESULT CALLBACK HotkeyManager::LowLevelKeyboardProc(int nCode, WPARAM wParam, L
         }
     }
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
+
+bool HotkeyManager::StartHookThread() {
+    StopHookThread();
+    ResetModifierTracking();
+    suppressNextVKeyUp_.store(false, std::memory_order_release);
+    sActiveHookOwner_.store(this, std::memory_order_release);
+
+    std::mutex readyMutex;
+    std::condition_variable readyCv;
+    bool ready = false;
+    bool installed = false;
+
+    hookThread_ = std::thread([this, &readyMutex, &readyCv, &ready, &installed]() {
+        // 先强制创建本线程消息队列，确保 PostThreadMessageW 立即就绪
+        MSG msg{};
+        PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+        const DWORD tid = GetCurrentThreadId();
+        hookThreadId_.store(tid, std::memory_order_release);
+
+        HHOOK hook = SetWindowsHookExW(
+            WH_KEYBOARD_LL, &HotkeyManager::LowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);
+
+        {
+            std::lock_guard<std::mutex> lock(readyMutex);
+            installed = (hook != nullptr);
+            ready = true;
+        }
+        readyCv.notify_one();
+
+        if (hook == nullptr) {
+            hookThreadId_.store(0, std::memory_order_release);
+            return;
+        }
+
+        // 极简专用消息循环：不做任何渲染、磁盘 I/O 或弹窗，保证微秒级响应、永不超时被系统摘钩
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (msg.message == kThreadSuppressStartMenuMsg) {
+                SuppressStartMenuOnWinRelease();
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        UnhookWindowsHookEx(hook);
+        hookThreadId_.store(0, std::memory_order_release);
+    });
+
+    {
+        std::unique_lock<std::mutex> lock(readyMutex);
+        readyCv.wait(lock, [&]() { return ready; });
+    }
+
+    if (!installed) {
+        if (hookThread_.joinable()) {
+            hookThread_.join();
+        }
+        HotkeyManager* expected = this;
+        sActiveHookOwner_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+        return false;
+    }
+    return true;
+}
+
+void HotkeyManager::StopHookThread() noexcept {
+    const DWORD tid = hookThreadId_.load(std::memory_order_acquire);
+    if (tid != 0) {
+        PostThreadMessageW(tid, WM_QUIT, 0, 0);
+    }
+    if (hookThread_.joinable()) {
+        hookThread_.join();
+    }
+    hookThreadId_.store(0, std::memory_order_release);
+
+    HotkeyManager* expected = this;
+    sActiveHookOwner_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+    suppressNextVKeyUp_.store(false, std::memory_order_release);
+    ResetModifierTracking();
 }
 
 HotkeyRegistrationResult HotkeyManager::RegisterWithFallback(HWND hwnd,
@@ -186,28 +360,23 @@ HotkeyRegistrationResult HotkeyManager::RegisterWithFallback(HWND hwnd,
         return result;
     }
 
-    // 2. 若首选为 Win+V 且被 Windows 自带剪贴板历史占用，启用精准低级键盘钩子接管 Win+V
+    // 2. 若首选为 Win+V 且被 Windows 自带剪贴板历史占用，启用独立线程低级键盘钩子接管 Win+V
     const bool isWinV = primaryValid &&
                         (primarySpec.modifiers == (MOD_WIN | MOD_NOREPEAT)) &&
                         (primarySpec.virtualKey == 'V');
     if (isWinV) {
         hwnd_ = hwnd;
-        suppressNextVKeyUp_.store(false, std::memory_order_release);
-        sActiveHookOwner_.store(this, std::memory_order_release);
-        keyboardHook_ = SetWindowsHookExW(WH_KEYBOARD_LL, &HotkeyManager::LowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);
-        if (keyboardHook_ != nullptr) {
+        if (StartHookThread()) {
             mode_ = HotkeyMode::LowLevelWinVHook;
             activeHotkey_ = "Win+V";
             result.registered = true;
             result.mode = mode_;
             result.activeHotkey = activeHotkey_;
-            result.statusNotice = "已接管 Win+V（覆盖系统自带剪贴板；不干扰其他 Win 快捷键）";
+            result.statusNotice = "已由独立线程接管 Win+V（覆盖系统剪贴板；管理员窗口因系统 UIPI 限制可能仍触发系统剪贴板）";
             core::Logger::Instance().Log(core::LogLevel::Info, {"hotkey", "WIN_V_HOOK_INSTALLED", -1, 1});
             return result;
         }
 
-        // 钩子安装失败，清理状态并走备用热键回退
-        sActiveHookOwner_.store(nullptr, std::memory_order_release);
         hwnd_ = nullptr;
     }
 
@@ -241,13 +410,7 @@ HotkeyRegistrationResult HotkeyManager::RegisterWithFallback(HWND hwnd,
 }
 
 void HotkeyManager::Unregister() noexcept {
-    if (keyboardHook_ != nullptr) {
-        UnhookWindowsHookEx(keyboardHook_);
-        keyboardHook_ = nullptr;
-    }
-    HotkeyManager* expected = this;
-    sActiveHookOwner_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
-    suppressNextVKeyUp_.store(false, std::memory_order_release);
+    StopHookThread();
 
     if (registeredHotKey_ && hwnd_ != nullptr) {
         UnregisterHotKey(hwnd_, kToggleWindowHotkeyId);

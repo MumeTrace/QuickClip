@@ -268,6 +268,44 @@ void DrawGlassTooltip(const UiThemePalette& palette,
                       const char* shortcutHint = nullptr);
 
 /**
+ * @brief 在 DirectComposition 透明外框留白区绘制柔和多层悬浮投影（不依赖 Win10 粗糙系统边框）
+ *
+ * @param drawList 目标底层绘制列表（通常为 GetBackgroundDrawList）
+ * @param bodyMin 窗口主体内容区左上角屏幕坐标
+ * @param bodyMax 窗口主体内容区右下角屏幕坐标
+ * @param cornerRadius 窗口主体微圆角半径（像素）
+ * @param dpiScale 当前 DPI 缩放倍率
+ * @param focused 窗口当前是否处于激活焦点态
+ * @param palette 当前主题调色板
+ */
+void DrawWindowOuterShadow(ImDrawList* drawList,
+                           const ImVec2& bodyMin,
+                           const ImVec2& bodyMax,
+                           float cornerRadius,
+                           float dpiScale,
+                           bool focused,
+                           const UiThemePalette& palette) noexcept;
+
+/**
+ * @brief 绘制贴合窗口微圆角的细腻 1px 玻璃描边与外缘对比细线（替代突兀直角粗框）
+ *
+ * @param drawList 目标前景绘制列表（通常为 GetForegroundDrawList）
+ * @param bodyMin 窗口主体内容区左上角屏幕坐标
+ * @param bodyMax 窗口主体内容区右下角屏幕坐标
+ * @param cornerRadius 窗口主体微圆角半径（像素）
+ * @param focused 窗口当前是否处于激活焦点态
+ * @param hasWallpaper 当前窗口是否绘制了自定义壁纸
+ * @param palette 当前主题调色板
+ */
+void DrawWindowRefinedBorder(ImDrawList* drawList,
+                             const ImVec2& bodyMin,
+                             const ImVec2& bodyMax,
+                             float cornerRadius,
+                             bool focused,
+                             bool hasWallpaper,
+                             const UiThemePalette& palette) noexcept;
+
+/**
  * @brief 计算主窗口在目标显示器工作区内的安全弹出坐标
  */
 PopupWindowPoint ComputePopupWindowPosition(core::WindowPositionMode mode,

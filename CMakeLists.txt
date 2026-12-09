@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(QuickClip
-    VERSION 1.5.6
+    VERSION 1.5.7
     DESCRIPTION "Lightweight Windows Clipboard History Manager"
     LANGUAGES C CXX
 )
@@ -132,6 +132,7 @@ target_link_libraries(quickclip_ui PUBLIC
     quickclip_imgui
     d3d11
     dxgi
+    dcomp
     dwmapi
     comdlg32
     imm32

@@ -167,6 +167,19 @@ QC_TEST(WinVHookFilterPreciseMatching) {
     QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress('V', true, false, false, false, false, false));
     QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress('V', false, true, false, false, false, false));
     QC_ASSERT_FALSE(HotkeyManager::ShouldInterceptWinVPress('V', true, true, false, false, false, true));
+
+    // 快按连击容忍（GetAsyncKeyState 尚未刷新但在 80ms 窗口内仍视为按下）
+    bool tracked = true;
+    QC_ASSERT_TRUE(HotkeyManager::EvaluateModifierDown(tracked, 1000ULL, 1025ULL, false));
+    QC_ASSERT_TRUE(tracked);
+
+    // 超过快按窗口且异步状态已松开（如提权窗口丢失 KEYUP）-> 自动自愈清零，不误劫持普通按键
+    QC_ASSERT_FALSE(HotkeyManager::EvaluateModifierDown(tracked, 1000ULL, 1200ULL, false));
+    QC_ASSERT_FALSE(tracked);
+
+    // 异步态本身为按下（例如长按 Win 或从提权窗口切回）-> 始终判定为按下
+    bool trackedOff = false;
+    QC_ASSERT_TRUE(HotkeyManager::EvaluateModifierDown(trackedOff, 0ULL, 2000ULL, true));
 }
 
 /**
