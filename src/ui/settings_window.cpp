@@ -38,6 +38,15 @@ std::string FormatBytesForSettings(std::uint64_t bytes) {
     return std::string(buf);
 }
 
+ImVec4 LerpSettingsColor(const ImVec4& a, const ImVec4& b, float t) noexcept {
+    const float k = std::clamp(t, 0.0f, 1.0f);
+    return ImVec4(
+        a.x + (b.x - a.x) * k,
+        a.y + (b.y - a.y) * k,
+        a.z + (b.z - a.z) * k,
+        a.w + (b.w - a.w) * k);
+}
+
 ImVec4 SurfaceWithAlpha(ImVec4 c, bool hasWallpaper, float alpha) noexcept {
     if (hasWallpaper) {
         c.w = alpha;
@@ -231,15 +240,16 @@ void SettingsWindow::MarkDirty() noexcept {
 
 void SettingsWindow::OpenDefaultTab() noexcept {
     activeTab_ = SettingsTab::StorageAndLimits;
-    prevNavIndex_ = 0;
+    navIndicatorPos_.Snap(0.0f);
+    bodyScrollActive_ = false;
     feedbackMessage_.clear();
     feedbackIsError_ = false;
     dirty_ = true;
 }
 
 void SettingsWindow::PlayEnterTransition(float direction) noexcept {
-    const std::uint64_t duration = (std::fabs(direction) > 0.1f) ? 220ULL : 160ULL;
-    enterTransition_.Start(static_cast<std::uint64_t>(GetTickCount64()), duration, direction);
+    const std::uint64_t duration = (std::fabs(direction) > 0.1f) ? 260ULL : 190ULL;
+    enterTransition_.ArmOnNextFrame(duration, direction);
 }
 
 void SettingsWindow::SetDraftWallpaperSource(const std::filesystem::path& sourcePath) {
@@ -276,30 +286,41 @@ std::vector<std::string> SettingsWindow::ParseExcludedAppsMultiline(std::string_
     return result;
 }
 
-bool SettingsWindow::DrawCloseWindowButton(const UiThemePalette& palette, float dpiScale, std::uint64_t nowMs) {
+bool SettingsWindow::DrawCloseWindowButton(const UiThemePalette& palette,
+                                           float dpiScale,
+                                           std::uint64_t nowUs,
+                                           float dtSec,
+                                           bool& hasActiveAnim) {
     const float btnSize = 28.0f * dpiScale;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const bool clicked = ImGui::InvisibleButton("##close_settings_btn", ImVec2(btnSize, btnSize));
     const bool hovered = ImGui::IsItemHovered();
     const bool active = ImGui::IsItemActive();
 
+    const float hoverT = closeHoverAnim_.Step((hovered || active) ? 1.0f : 0.0f, dtSec, 18.0f, 0.004f, hasActiveAnim);
+
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 center(pos.x + btnSize * 0.5f, pos.y + btnSize * 0.5f);
     const float radius = btnSize * 0.5f;
 
-    if (active || hovered) {
-        dl->AddCircleFilled(center, radius, ImGui::ColorConvertFloat4ToU32(palette.dangerBg), 24);
-        dl->AddCircle(center, radius - 0.5f, ImGui::ColorConvertFloat4ToU32(palette.dangerText), 24, 0.8f);
+    if (hoverT > 0.01f) {
+        ImVec4 bg = palette.dangerBg;
+        bg.w *= hoverT;
+        const float r = radius * (0.72f + 0.28f * hoverT);
+        dl->AddCircleFilled(center, r, ImGui::ColorConvertFloat4ToU32(bg), 28);
+        ImVec4 rim = palette.dangerText;
+        rim.w *= 0.65f * hoverT;
+        dl->AddCircle(center, r - 0.5f, ImGui::ColorConvertFloat4ToU32(rim), 28, 0.9f);
     }
 
-    const ImU32 crossCol = ImGui::ColorConvertFloat4ToU32(hovered ? palette.dangerText : palette.iconColor);
-    const float arm = 4.8f * dpiScale;
+    const ImU32 crossCol = ImGui::ColorConvertFloat4ToU32(LerpSettingsColor(palette.iconColor, palette.dangerText, hoverT));
+    const float arm = (4.6f + 0.4f * hoverT) * dpiScale;
     const float thickness = 1.8f * dpiScale;
     dl->AddLine(ImVec2(center.x - arm, center.y - arm), ImVec2(center.x + arm, center.y + arm), crossCol, thickness);
     dl->AddLine(ImVec2(center.x + arm, center.y - arm), ImVec2(center.x - arm, center.y + arm), crossCol, thickness);
 
     if (clicked) {
-        ripple_.Trigger(center, btnSize * 1.1f, nowMs, 200ULL);
+        ripple_.Trigger(center, btnSize * 1.15f, nowUs, 220ULL);
     }
     if (hovered) {
         DrawGlassTooltip(palette, dpiScale, "隐藏窗口", "Esc");
@@ -317,10 +338,10 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
     const UiThemePalette& palette = (ctx.palette != nullptr) ? *ctx.palette : fallbackPalette;
     const float dpiScale = std::max(1.0f, ctx.dpiScale);
 
-    // 柔和上浮淡入动画（不横向偏出右边框）
-    const float enterT = enterTransition_.Evaluate(ctx.nowMs, ctx.requestedNextDeadlineMs);
-    const float enterAlpha = 0.30f + 0.70f * enterT;
-    const float enterLiftY = (1.0f - enterT) * 10.0f * dpiScale;
+    // 微秒级首帧起播上浮淡入动画（不横向偏出右边框）
+    const float enterT = enterTransition_.Evaluate(ctx.nowUs, ctx.hasActiveAnimation);
+    const float enterAlpha = 0.15f + 0.85f * enterT;
+    const float enterLiftY = (1.0f - enterT) * 14.0f * dpiScale;
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -359,7 +380,7 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
     glassCtx.winMin = winMin;
     glassCtx.winMax = winMax;
     glassCtx.wpView = wpView;
-    glassCtx.nowMs = ctx.nowMs;
+    glassCtx.nowUs = ctx.nowUs;
 
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, enterAlpha);
     if (enterLiftY > 0.25f) {
@@ -368,7 +389,7 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
 
     // 1. 顶部常驻 M3 顶栏：返回按钮、页面标题、无边框拖拽区、状态胶囊与关闭按钮
     if (DrawOutlinedButton("<- 返回剪贴板", palette, dpiScale, false, hasWallpaper)) {
-        ripple_.Trigger(ImGui::GetMousePos(), 72.0f * dpiScale, ctx.nowMs, 220ULL);
+        ripple_.Trigger(ImGui::GetMousePos(), 72.0f * dpiScale, ctx.nowUs, 260ULL);
         if (actions_.onBackToClipboard) {
             actions_.onBackToClipboard();
         }
@@ -435,7 +456,7 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
 
     if (ctx.borderless) {
         ImGui::SameLine(0.0f, 8.0f * dpiScale);
-        if (DrawCloseWindowButton(palette, dpiScale, ctx.nowMs)) {
+        if (DrawCloseWindowButton(palette, dpiScale, ctx.nowUs, ctx.dtSec, ctx.hasActiveAnimation)) {
             if (actions_.onHideWindow) {
                 actions_.onHideWindow();
             }
@@ -459,23 +480,46 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
     };
 
     const int curNavIdx = static_cast<int>(activeTab_);
-    const float navAnimT = navIndicatorTransition_.Evaluate(ctx.nowMs, ctx.requestedNextDeadlineMs);
     const float visualNavIdx =
-        static_cast<float>(prevNavIndex_) + (static_cast<float>(curNavIdx) - static_cast<float>(prevNavIndex_)) * navAnimT;
+        navIndicatorPos_.Step(static_cast<float>(curNavIdx), ctx.dtSec, 18.0f, 0.002f, ctx.hasActiveAnimation);
 
-    const float tabBodyT = tabBodyTransition_.Evaluate(ctx.nowMs, ctx.requestedNextDeadlineMs);
-    const float tabBodyAlpha = 0.35f + 0.65f * tabBodyT;
-    const float tabBodyOffsetY = (1.0f - tabBodyT) * 10.0f * dpiScale;
+    const float tabBodyT = tabBodyTransition_.Evaluate(ctx.nowUs, ctx.hasActiveAnimation);
+    const float tabBodyAlpha = 0.20f + 0.80f * tabBodyT;
+    const float tabBodyOffsetY = (1.0f - tabBodyT) * 12.0f * dpiScale;
 
     auto onSelectNavTab = [&](int nextIdx) {
-        ripple_.Trigger(ImGui::GetMousePos(), 68.0f * dpiScale, ctx.nowMs, 220ULL);
+        ripple_.Trigger(ImGui::GetMousePos(), 68.0f * dpiScale, ctx.nowUs, 260ULL);
         if (nextIdx != curNavIdx) {
-            prevNavIndex_ = curNavIdx;
             activeTab_ = kNavTabs[nextIdx];
-            navIndicatorTransition_.Start(ctx.nowMs, 180ULL, (nextIdx > curNavIdx) ? 1.0f : -1.0f);
-            tabBodyTransition_.Start(ctx.nowMs, 170ULL, 1.0f);
+            tabBodyTransition_.ArmOnNextFrame(220ULL, 1.0f);
+            bodyScrollActive_ = false;
+            bodyScrollY_.Snap(0.0f);
             feedbackMessage_.clear();
             feedbackIsError_ = false;
+        }
+    };
+
+    auto driveSmoothBodyScroll = [&]() {
+        const float currentScroll = ImGui::GetScrollY();
+        const float maxScroll = ImGui::GetScrollMaxY();
+        if (!bodyScrollY_.initialized || std::fabs(currentScroll - bodyScrollY_.current) > 2.5f) {
+            bodyScrollY_.Snap(currentScroll);
+            bodyScrollActive_ = false;
+        }
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
+            const float wheel = ImGui::GetIO().MouseWheel;
+            if (std::fabs(wheel) > 0.001f) {
+                bodyScrollY_.target = std::clamp(bodyScrollY_.target - wheel * 88.0f * dpiScale, 0.0f, maxScroll);
+                bodyScrollActive_ = true;
+            }
+        }
+        if (bodyScrollActive_) {
+            const float clampedTarget = std::clamp(bodyScrollY_.target, 0.0f, maxScroll);
+            const float nextY = bodyScrollY_.Step(clampedTarget, ctx.dtSec, 16.0f, 0.4f, ctx.hasActiveAnimation);
+            ImGui::SetScrollY(nextY);
+            if (std::fabs(nextY - clampedTarget) <= 0.4f) {
+                bodyScrollActive_ = false;
+            }
         }
     };
 
@@ -544,7 +588,11 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
 
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f * dpiScale, 2.0f * dpiScale));
-        ImGui::BeginChild("SettingsBodyNarrow", ImVec2(0.0f, -footerReserve), ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::BeginChild("SettingsBodyNarrow",
+                          ImVec2(0.0f, -footerReserve),
+                          ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollWithMouse);
+        driveSmoothBodyScroll();
         renderActiveBody();
         ImGui::EndChild();
         ImGui::PopStyleVar(1);
@@ -615,9 +663,13 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
 
         ImGui::SameLine(0.0f, 16.0f * dpiScale);
 
-        // 右侧滚动画布预留少量内边距，避免卡片紧贴滚动条
+        // 右侧滚动画布预留少量内边距并启用阻尼滚轮
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f * dpiScale, 2.0f * dpiScale));
-        ImGui::BeginChild("SettingsBodyWide", ImVec2(0.0f, -footerReserve), ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::BeginChild("SettingsBodyWide",
+                          ImVec2(0.0f, -footerReserve),
+                          ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollWithMouse);
+        driveSmoothBodyScroll();
         renderActiveBody();
         ImGui::EndChild();
         ImGui::PopStyleVar(1);
@@ -641,7 +693,7 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
     }
 
     ripple_.DrawAndAdvance(
-        ImGui::GetForegroundDrawList(), winMin, winMax, palette.rippleColor, ctx.nowMs, ctx.requestedNextDeadlineMs);
+        ImGui::GetForegroundDrawList(), winMin, winMax, palette.rippleColor, ctx.nowUs, ctx.hasActiveAnimation);
 
     if (ctx.borderless) {
         ImGui::GetForegroundDrawList()->AddRect(
@@ -733,7 +785,7 @@ void SettingsWindow::RenderStorageTab(const UiThemePalette& palette, float dpiSc
     ImGui::Spacing();
     ImGui::BeginDisabled(!canApply);
     if (DrawPrimaryButton("应用上限", palette, dpiScale)) {
-        ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowMs, 220ULL);
+        ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowUs, 220ULL);
         pendingModal_ = ConfirmModalKind::ApplyLimits;
         modalTitle_ = "应用新上限？";
         modalDetail_ = estimateText + "\n取消则保留原配额与历史。";
@@ -747,7 +799,7 @@ void SettingsWindow::RenderStorageTab(const UiThemePalette& palette, float dpiSc
     ImGui::Checkbox("同时删除置顶记录", &clearIncludePinned_);
     ImGui::Spacing();
     if (DrawOutlinedButton("清空历史…", palette, dpiScale, true, hasWallpaper)) {
-        ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowMs, 220ULL);
+        ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowUs, 220ULL);
         pendingModal_ = ConfirmModalKind::ClearHistory;
         modalTitle_ = "清空历史？";
         modalDetail_ = clearIncludePinned_
@@ -788,7 +840,7 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
         ImGui::SameLine(0.0f, 10.0f * dpiScale);
     }
     if (DrawOutlinedButton("选择本地图片…", palette, dpiScale, false, hasWallpaper)) {
-        ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowMs, 220ULL);
+        ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowUs, 220ULL);
         if (actions_.onRequestBrowseLocalImage) {
             actions_.onRequestBrowseLocalImage();
         }
@@ -916,7 +968,7 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
         ImGui::Spacing();
         ImGui::BeginDisabled(!canApply);
         if (DrawPrimaryButton("应用壁纸", palette, dpiScale)) {
-            ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowMs, 220ULL);
+            ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowUs, 220ULL);
             if (actions_.onApplyWallpaper) {
                 core::WallpaperConfig applied;
                 std::string err;
@@ -939,7 +991,7 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
             ImGui::SameLine(0.0f, 8.0f * dpiScale);
         }
         if (DrawOutlinedButton("取消修改", palette, dpiScale, false, hasWallpaper)) {
-            ripple_.Trigger(ImGui::GetMousePos(), 60.0f * dpiScale, glass.nowMs, 200ULL);
+            ripple_.Trigger(ImGui::GetMousePos(), 60.0f * dpiScale, glass.nowUs, 200ULL);
             ResetWallpaperDraftFromTarget(wallpaperTarget_);
             feedbackMessage_ = "已取消未应用的壁纸调整，原配置保持不变。";
             feedbackIsError_ = false;
@@ -951,7 +1003,7 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
         }
         ImGui::BeginDisabled(!targetHasSaved);
         if (DrawOutlinedButton("恢复当前窗口默认", palette, dpiScale, true, hasWallpaper)) {
-            ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowMs, 220ULL);
+            ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowUs, 220ULL);
             if (actions_.onClearWallpaper) {
                 actions_.onClearWallpaper(wallpaperTarget_);
             }
@@ -1068,7 +1120,7 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
 
     ImGui::Spacing();
     if (DrawPrimaryButton("保存排除应用", palette, dpiScale)) {
-        ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowMs, 220ULL);
+        ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowUs, 220ULL);
         const auto parsed = ParseExcludedAppsMultiline(excludedAppsBuffer_.data());
         if (actions_.onSetExcludedApps) {
             actions_.onSetExcludedApps(parsed);
@@ -1105,7 +1157,7 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     EndArticleCard(dpiScale);
 
     if (DrawOutlinedButton("恢复默认设置…", palette, dpiScale, false, hasWallpaper)) {
-        ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowMs, 220ULL);
+        ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowUs, 220ULL);
         pendingModal_ = ConfirmModalKind::ResetDefaults;
         modalTitle_ = "恢复默认设置？";
         modalDetail_ = "保留历史与已设置壁纸，重置上限（500 条 / 256 MiB）、外观开关、隐私配置和快捷键（Win+V）。";

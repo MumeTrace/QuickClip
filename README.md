@@ -2,7 +2,7 @@
 
 轻量级 Windows 剪贴板历史管理器（C++20 / Win32 / DirectX 11 / Dear ImGui / SQLite3）。
 
-> 当前软件版本：v1.5.3（第六阶段：Material Design 3 + 毛玻璃拟态、双界面切换动画、双窗口独立壁纸与边距文字精修已完成）
+> 当前软件版本：v1.5.4（第六阶段：Material Design 3 + 毛玻璃拟态、低延迟 Flip VSync 动效管线与双窗口独立壁纸已完成）
 
 ## 构建与测试
 

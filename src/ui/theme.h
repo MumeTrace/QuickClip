@@ -123,30 +123,35 @@ struct CoverCropUv {
 };
 
 /**
- * @brief M3 视图切换与界面过渡动画状态机（播完自动归零，不产生空闲重绘）
+ * @brief M3 视图切换与界面过渡动画状态机（微秒级时钟，支持延迟首帧起播，播完自动归零）
  */
 class TransitionAnimator {
 public:
-    /** 动画刷新帧间隔（约 60fps） */
-    static constexpr std::uint64_t kAnimFrameIntervalMs = 16ULL;
-
     /**
-     * @brief 启动一次新的过渡动画
+     * @brief 启动一次新的过渡动画（立即计时）
      *
-     * @param nowMs 当前单调时钟毫秒值
-     * @param durationMs 持续时长（毫秒，建议 160~240ms）
-     * @param direction 滑动方向（+1 从右/下进场，-1 从左/上进场，0 仅淡入）
+     * @param nowUs 当前单调时钟微秒值
+     * @param durationMs 持续时长（毫秒，建议 180~280ms）
+     * @param direction 方向系数
      */
-    void Start(std::uint64_t nowMs, std::uint64_t durationMs, float direction = 1.0f) noexcept;
+    void Start(std::uint64_t nowUs, std::uint64_t durationMs, float direction = 1.0f) noexcept;
 
     /**
-     * @brief 评估当前缓动进度（[0.0, 1.0]），若动画未结束则写入下帧唤醒时刻
+     * @brief 预约在下一渲染首帧才正式起播，避免 ResizeBuffers 消耗前几帧造成跳变
      *
-     * @param nowMs 当前单调时钟毫秒值
-     * @param inOutNextDeadlineMs 渲染上下文的下一动画唤醒时刻（仅在更早时更新）
+     * @param durationMs 持续时长（毫秒）
+     * @param direction 方向系数
+     */
+    void ArmOnNextFrame(std::uint64_t durationMs, float direction = 1.0f) noexcept;
+
+    /**
+     * @brief 评估当前缓动进度（[0.0, 1.0]），未结束时置 inOutHasActiveAnimation = true 以满帧 VSync 渲染
+     *
+     * @param nowUs 当前单调时钟微秒值
+     * @param inOutHasActiveAnimation 渲染上下文连续动画标志
      * @return float M3 Emphasized Decelerate 缓动进度（1.0 表示已完成）
      */
-    float Evaluate(std::uint64_t nowMs, std::uint64_t& inOutNextDeadlineMs) noexcept;
+    float Evaluate(std::uint64_t nowUs, bool& inOutHasActiveAnimation) noexcept;
 
     /**
      * @brief 获取动画方向系数
@@ -154,41 +159,72 @@ public:
     float Direction() const noexcept { return direction_; }
 
     /**
-     * @brief 查询动画当前是否仍在进行中
+     * @brief 查询动画当前是否仍在进行或已预约
      */
-    bool IsActive() const noexcept { return active_; }
+    bool IsActive() const noexcept { return active_ || armed_; }
 
 private:
     bool active_ = false;
-    std::uint64_t startMs_ = 0;
-    std::uint64_t durationMs_ = 200ULL;
+    bool armed_ = false;
+    std::uint64_t startUs_ = 0;
+    std::uint64_t durationUs_ = 240000ULL;
     float direction_ = 1.0f;
 };
 
 /**
- * @brief M3 点击轻涟漪状态（用于按钮/标签/卡片触感反馈）
+ * @brief 连续可打断的指数阻尼平滑值（适合滑块胶囊、悬停渐变、卡片选中跟随与平滑滚动）
+ * @details 基于真实帧间隔 dt（秒）按 1 - exp(-speed * dt) 推进，天然帧率无关（60/120/144Hz 曲线完全一致），
+ *          误差小于 epsilon 时自动吸附目标并停止请求动画帧，保持静止零功耗。
+ */
+struct SmoothFloat {
+    float current = 0.0f;
+    float target = 0.0f;
+    bool initialized = false;
+
+    /**
+     * @brief 立即将当前值与目标值同步（无动画，用于首次初始化）
+     */
+    void Snap(float value) noexcept {
+        current = value;
+        target = value;
+        initialized = true;
+    }
+
+    /**
+     * @brief 更新目标值并按真实帧间隔平滑推进；尚未收敛时置 inOutHasActiveAnimation = true
+     *
+     * @param newTarget 新目标值
+     * @param dtSec 本帧真实时间间隔（秒）
+     * @param speed 阻尼响应速度（典型值 14~22，越大越敏捷）
+     * @param epsilon 收敛吸附阈值
+     * @param inOutHasActiveAnimation 连续动画标志
+     * @return float 当前平滑值
+     */
+    float Step(float newTarget,
+               float dtSec,
+               float speed,
+               float epsilon,
+               bool& inOutHasActiveAnimation) noexcept;
+};
+
+/**
+ * @brief M3 点击轻涟漪状态（微秒时钟 + 帧率无关扩散）
  */
 struct RippleState {
     bool active = false;
     ImVec2 originScreen{};
     float maxRadius = 48.0f;
-    std::uint64_t startMs = 0;
-    std::uint64_t durationMs = 240ULL;
+    std::uint64_t startUs = 0;
+    std::uint64_t durationUs = 260000ULL;
 
-    /**
-     * @brief 在指定屏幕坐标触发一次 M3 涟漪
-     */
-    void Trigger(const ImVec2& screenPos, float radius, std::uint64_t nowMs, std::uint64_t duration = 240ULL) noexcept;
+    void Trigger(const ImVec2& screenPos, float radius, std::uint64_t nowUs, std::uint64_t durationMs = 260ULL) noexcept;
 
-    /**
-     * @brief 绘制当前涟漪并在未结束时请求下一动画帧
-     */
     void DrawAndAdvance(ImDrawList* drawList,
                         const ImVec2& clipMin,
                         const ImVec2& clipMax,
                         const ImVec4& rippleColor,
-                        std::uint64_t nowMs,
-                        std::uint64_t& inOutNextDeadlineMs) noexcept;
+                        std::uint64_t nowUs,
+                        bool& inOutHasActiveAnimation) noexcept;
 };
 
 /**
@@ -281,6 +317,8 @@ public:
     void SetOccluded(bool occluded) noexcept;
     void MarkDirty() noexcept;
     void MarkInputEvent() noexcept;
+    /** 标记当前是否存在连续高帧率动画（true 时直通 VSync 0 等待；false 时回归按需低功耗休眠） */
+    void SetContinuousAnimation(bool active) noexcept;
     void SetNextAnimationDeadlineMs(std::uint64_t deadlineMs) noexcept;
     void OnDeviceLost() noexcept;
     void OnDeviceRestored() noexcept;
@@ -300,6 +338,7 @@ private:
     bool occluded_ = false;
     bool deviceLost_ = false;
     bool dirty_ = true;
+    bool continuousAnimation_ = false;
     std::uint32_t settleFramesRemaining_ = 0;
     std::uint64_t nextDeadlineMs_ = 0;
     std::uint64_t presentCount_ = 0;

@@ -166,10 +166,14 @@ private:
         ImVec2 winMin{};
         ImVec2 winMax{};
         WallpaperTextureView wpView{};
-        std::uint64_t nowMs = 0;
+        std::uint64_t nowUs = 0;
     };
 
-    bool DrawCloseWindowButton(const UiThemePalette& palette, float dpiScale, std::uint64_t nowMs);
+    bool DrawCloseWindowButton(const UiThemePalette& palette,
+                               float dpiScale,
+                               std::uint64_t nowUs,
+                               float dtSec,
+                               bool& hasActiveAnim);
     void RenderStorageTab(const UiThemePalette& palette, float dpiScale, const GlassRenderContext& glass);
     void RenderGeneralTab(const UiThemePalette& palette, float dpiScale, const GlassRenderContext& glass);
     void RenderWallpaperEditorCard(const UiThemePalette& palette, float dpiScale, const GlassRenderContext& glass);
@@ -218,11 +222,13 @@ private:
     std::string modalTitle_;
     std::string modalDetail_;
 
-    /** M3 视图进场动画、导航胶囊滑动、内容切换淡入与点击轻涟漪 */
+    /** M3 高帧率 VSync 过渡、连续弹簧导航药丸、悬停渐变、阻尼滚动与点击轻涟漪 */
     TransitionAnimator enterTransition_;
-    TransitionAnimator navIndicatorTransition_;
     TransitionAnimator tabBodyTransition_;
-    int prevNavIndex_ = 0;
+    SmoothFloat navIndicatorPos_;
+    SmoothFloat closeHoverAnim_;
+    SmoothFloat bodyScrollY_;
+    bool bodyScrollActive_ = false;
     RippleState ripple_;
 };
 

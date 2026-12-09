@@ -80,15 +80,6 @@ bool IsGraphemeExtender(std::uint32_t cp) noexcept {
     return false;
 }
 
-void MergeAnimationDeadline(std::uint64_t& inOutDeadline, std::uint64_t candidate) noexcept {
-    if (candidate == 0ULL) {
-        return;
-    }
-    if (inOutDeadline == 0ULL || candidate < inOutDeadline) {
-        inOutDeadline = candidate;
-    }
-}
-
 }  // namespace
 
 float EaseM3EmphasizedDecelerate(float t) noexcept {
@@ -98,68 +89,111 @@ float EaseM3EmphasizedDecelerate(float t) noexcept {
     return 1.0f - inv * inv * inv * inv;
 }
 
-void TransitionAnimator::Start(std::uint64_t nowMs, std::uint64_t durationMs, float direction) noexcept {
+void TransitionAnimator::Start(std::uint64_t nowUs, std::uint64_t durationMs, float direction) noexcept {
+    armed_ = false;
     active_ = (durationMs > 0ULL);
-    startMs_ = nowMs;
-    durationMs_ = std::max<std::uint64_t>(1ULL, durationMs);
+    startUs_ = nowUs;
+    durationUs_ = std::max<std::uint64_t>(1000ULL, durationMs * 1000ULL);
     direction_ = direction;
 }
 
-float TransitionAnimator::Evaluate(std::uint64_t nowMs, std::uint64_t& inOutNextDeadlineMs) noexcept {
+void TransitionAnimator::ArmOnNextFrame(std::uint64_t durationMs, float direction) noexcept {
+    armed_ = (durationMs > 0ULL);
+    active_ = false;
+    startUs_ = 0;
+    durationUs_ = std::max<std::uint64_t>(1000ULL, durationMs * 1000ULL);
+    direction_ = direction;
+}
+
+float TransitionAnimator::Evaluate(std::uint64_t nowUs, bool& inOutHasActiveAnimation) noexcept {
+    if (armed_) {
+        armed_ = false;
+        active_ = true;
+        startUs_ = nowUs;
+        inOutHasActiveAnimation = true;
+        return 0.0f;
+    }
     if (!active_) {
         return 1.0f;
     }
-    if (nowMs <= startMs_) {
-        MergeAnimationDeadline(inOutNextDeadlineMs, nowMs + kAnimFrameIntervalMs);
+    if (nowUs <= startUs_) {
+        inOutHasActiveAnimation = true;
         return 0.0f;
     }
-    const std::uint64_t elapsed = nowMs - startMs_;
-    if (elapsed >= durationMs_) {
+    const std::uint64_t elapsed = nowUs - startUs_;
+    if (elapsed >= durationUs_) {
         active_ = false;
         return 1.0f;
     }
-    MergeAnimationDeadline(inOutNextDeadlineMs, nowMs + kAnimFrameIntervalMs);
-    const float linear = static_cast<float>(elapsed) / static_cast<float>(durationMs_);
+    inOutHasActiveAnimation = true;
+    const float linear = static_cast<float>(elapsed) / static_cast<float>(durationUs_);
     return EaseM3EmphasizedDecelerate(linear);
+}
+
+float SmoothFloat::Step(float newTarget,
+                        float dtSec,
+                        float speed,
+                        float epsilon,
+                        bool& inOutHasActiveAnimation) noexcept {
+    target = newTarget;
+    if (!initialized) {
+        current = newTarget;
+        initialized = true;
+        return current;
+    }
+    const float diff = target - current;
+    if (std::fabs(diff) <= epsilon) {
+        current = target;
+        return current;
+    }
+    const float clampedDt = std::clamp(dtSec, 0.001f, 0.050f);
+    const float alpha = 1.0f - std::exp(-speed * clampedDt);
+    current += diff * alpha;
+    if (std::fabs(target - current) <= epsilon) {
+        current = target;
+    } else {
+        inOutHasActiveAnimation = true;
+    }
+    return current;
 }
 
 void RippleState::Trigger(const ImVec2& screenPos,
                           float radius,
-                          std::uint64_t nowMs,
-                          std::uint64_t duration) noexcept {
+                          std::uint64_t nowUs,
+                          std::uint64_t durationMs) noexcept {
     active = true;
     originScreen = screenPos;
     maxRadius = std::max(18.0f, radius);
-    startMs = nowMs;
-    durationMs = std::max<std::uint64_t>(60ULL, duration);
+    startUs = nowUs;
+    durationUs = std::max<std::uint64_t>(80000ULL, durationMs * 1000ULL);
 }
 
 void RippleState::DrawAndAdvance(ImDrawList* drawList,
                                  const ImVec2& clipMin,
                                  const ImVec2& clipMax,
                                  const ImVec4& rippleColor,
-                                 std::uint64_t nowMs,
-                                 std::uint64_t& inOutNextDeadlineMs) noexcept {
+                                 std::uint64_t nowUs,
+                                 bool& inOutHasActiveAnimation) noexcept {
     if (!active || drawList == nullptr) {
         return;
     }
-    const std::uint64_t elapsed = (nowMs > startMs) ? (nowMs - startMs) : 0ULL;
-    if (elapsed >= durationMs) {
+    const std::uint64_t elapsed = (nowUs > startUs) ? (nowUs - startUs) : 0ULL;
+    if (elapsed >= durationUs) {
         active = false;
         return;
     }
 
-    const float t = static_cast<float>(elapsed) / static_cast<float>(durationMs);
+    const float t = static_cast<float>(elapsed) / static_cast<float>(durationUs);
     const float eased = EaseM3EmphasizedDecelerate(t);
-    const float radius = maxRadius * (0.22f + 0.78f * eased);
+    const float radius = maxRadius * (0.20f + 0.80f * eased);
     ImVec4 col = rippleColor;
-    col.w *= (1.0f - t);
+    col.w *= (1.0f - t) * (1.0f - 0.3f * t);
 
     drawList->PushClipRect(clipMin, clipMax, true);
-    drawList->AddCircleFilled(originScreen, radius, ImGui::ColorConvertFloat4ToU32(col), 28);
+    drawList->AddCircleFilled(originScreen, radius, ImGui::ColorConvertFloat4ToU32(col), 32);
     drawList->PopClipRect();
 
-    MergeAnimationDeadline(inOutNextDeadlineMs, nowMs + TransitionAnimator::kAnimFrameIntervalMs);
+    inOutHasActiveAnimation = true;
 }
 
 bool DetectSystemDarkTheme() noexcept {
@@ -641,6 +675,7 @@ void RenderScheduler::SetVisible(bool visible) noexcept {
             settleFramesRemaining_ = kPostInputSettleFrames;
         } else {
             settleFramesRemaining_ = 0;
+            continuousAnimation_ = false;
             occluded_ = false;
         }
     }
@@ -674,6 +709,10 @@ void RenderScheduler::MarkInputEvent() noexcept {
     settleFramesRemaining_ = std::max(settleFramesRemaining_, kPostInputSettleFrames);
 }
 
+void RenderScheduler::SetContinuousAnimation(bool active) noexcept {
+    continuousAnimation_ = active;
+}
+
 void RenderScheduler::SetNextAnimationDeadlineMs(std::uint64_t deadlineMs) noexcept {
     nextDeadlineMs_ = deadlineMs;
 }
@@ -695,7 +734,7 @@ bool RenderScheduler::ShouldRenderNow(std::uint64_t nowMs) const noexcept {
     if (!visible_ || minimized_ || occluded_ || deviceLost_) {
         return false;
     }
-    if (dirty_ || settleFramesRemaining_ > 0U) {
+    if (dirty_ || continuousAnimation_ || settleFramesRemaining_ > 0U) {
         return true;
     }
     if (nextDeadlineMs_ != 0U && nowMs >= nextDeadlineMs_) {
@@ -725,7 +764,7 @@ std::uint32_t RenderScheduler::ComputeWaitTimeoutMs(std::uint64_t nowMs) const n
     if (occluded_ || deviceLost_) {
         return kOccludedProbeIntervalMs;
     }
-    if (dirty_ || settleFramesRemaining_ > 0U) {
+    if (dirty_ || continuousAnimation_ || settleFramesRemaining_ > 0U) {
         return 0U;
     }
     if (nextDeadlineMs_ != 0U) {

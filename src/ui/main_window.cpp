@@ -81,6 +81,15 @@ const char* KindBadgeLabel(const core::ClipSummary& item) noexcept {
     }
 }
 
+ImVec4 LerpColor(const ImVec4& a, const ImVec4& b, float t) noexcept {
+    const float k = std::clamp(t, 0.0f, 1.0f);
+    return ImVec4(
+        a.x + (b.x - a.x) * k,
+        a.y + (b.y - a.y) * k,
+        a.z + (b.z - a.z) * k,
+        a.w + (b.w - a.w) * k);
+}
+
 ImVec4 WithSurfaceAlpha(ImVec4 color, bool hasWallpaper, float wallpaperAlpha) noexcept {
     if (hasWallpaper) {
         color.w = wallpaperAlpha;
@@ -113,8 +122,8 @@ void MainWindow::OnWindowShown() noexcept {
 }
 
 void MainWindow::PlayEnterTransition(float direction) noexcept {
-    const std::uint64_t duration = (std::fabs(direction) > 0.1f) ? 210ULL : 150ULL;
-    enterTransition_.Start(static_cast<std::uint64_t>(GetTickCount64()), duration, direction);
+    const std::uint64_t duration = (std::fabs(direction) > 0.1f) ? 260ULL : 190ULL;
+    enterTransition_.ArmOnNextFrame(duration, direction);
 }
 
 void MainWindow::SetHotkeyStatus(std::string activeHotkey, std::string conflictNotice) {
@@ -125,9 +134,9 @@ void MainWindow::SetHotkeyStatus(std::string activeHotkey, std::string conflictN
 void MainWindow::ShowStatusBanner(std::string statusMessage, bool isWarning) {
     statusBanner_ = std::move(statusMessage);
     statusBannerWarning_ = isWarning;
-    statusBannerExpireMs_ = statusBanner_.empty()
-                                ? 0ULL
-                                : (static_cast<std::uint64_t>(GetTickCount64()) + kToastDurationMs);
+    statusBannerArmed_ = !statusBanner_.empty();
+    statusBannerStartMs_ = 0ULL;
+    statusBannerExpireMs_ = 0ULL;
 }
 
 bool MainWindow::HasActiveModal() const noexcept {
@@ -187,32 +196,43 @@ void MainWindow::RefreshData() {
     dirty_ = false;
 }
 
-bool MainWindow::DrawSettingsGearButton(const UiThemePalette& palette, float dpiScale, std::uint64_t nowMs) {
+bool MainWindow::DrawSettingsGearButton(const UiThemePalette& palette,
+                                        float dpiScale,
+                                        std::uint64_t nowUs,
+                                        float dtSec,
+                                        bool& hasActiveAnim) {
     const float btnSize = 28.0f * dpiScale;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const bool clicked = ImGui::InvisibleButton("##gear_settings_btn", ImVec2(btnSize, btnSize));
     const bool hovered = ImGui::IsItemHovered();
     const bool active = ImGui::IsItemActive();
 
+    const float hoverT = gearHoverAnim_.Step((hovered || active) ? 1.0f : 0.0f, dtSec, 18.0f, 0.004f, hasActiveAnim);
+
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 center(pos.x + btnSize * 0.5f, pos.y + btnSize * 0.5f);
     const float radius = btnSize * 0.5f;
 
-    if (active) {
-        dl->AddCircleFilled(center, radius, ImGui::ColorConvertFloat4ToU32(palette.cardSelectedBg), 24);
-    } else if (hovered) {
-        dl->AddCircleFilled(center, radius, ImGui::ColorConvertFloat4ToU32(palette.iconHoverBg), 24);
-        dl->AddCircle(center, radius - 0.5f, ImGui::ColorConvertFloat4ToU32(palette.glassRimHighlight), 24, 1.0f);
+    if (hoverT > 0.01f) {
+        ImVec4 bg = active ? palette.cardSelectedBg : palette.iconHoverBg;
+        bg.w *= hoverT;
+        const float r = radius * (0.72f + 0.28f * hoverT);
+        dl->AddCircleFilled(center, r, ImGui::ColorConvertFloat4ToU32(bg), 28);
+        ImVec4 rim = palette.glassRimHighlight;
+        rim.w *= hoverT;
+        dl->AddCircle(center, r - 0.5f, ImGui::ColorConvertFloat4ToU32(rim), 28, 1.0f);
     }
 
-    const ImU32 gearColor = ImGui::ColorConvertFloat4ToU32(hovered ? palette.brandBlue : palette.iconColor);
+    const ImU32 gearColor = ImGui::ColorConvertFloat4ToU32(LerpColor(palette.iconColor, palette.brandBlue, hoverT));
     constexpr int kTeeth = 8;
     const float innerR = 5.2f * dpiScale;
     const float outerR = 8.0f * dpiScale;
     constexpr float kPi = 3.1415926535f;
+    // 悬停时齿轮轻转 22.5 度，细腻自然
+    const float spinRad = hoverT * (kPi / 8.0f);
 
     for (int i = 0; i < kTeeth; ++i) {
-        const float angle = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kTeeth);
+        const float angle = spinRad + (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kTeeth);
         const float c = std::cos(angle);
         const float s = std::sin(angle);
         const ImVec2 p0(center.x + c * (innerR - 0.4f * dpiScale), center.y + s * (innerR - 0.4f * dpiScale));
@@ -222,7 +242,7 @@ bool MainWindow::DrawSettingsGearButton(const UiThemePalette& palette, float dpi
     dl->AddCircle(center, innerR, gearColor, 20, 2.1f * dpiScale);
 
     if (clicked) {
-        ripple_.Trigger(center, btnSize * 1.1f, nowMs, 220ULL);
+        ripple_.Trigger(center, btnSize * 1.15f, nowUs, 260ULL);
     }
     if (hovered) {
         DrawGlassTooltip(palette, dpiScale, "打开设置中心");
@@ -230,30 +250,41 @@ bool MainWindow::DrawSettingsGearButton(const UiThemePalette& palette, float dpi
     return clicked;
 }
 
-bool MainWindow::DrawCloseWindowButton(const UiThemePalette& palette, float dpiScale, std::uint64_t nowMs) {
+bool MainWindow::DrawCloseWindowButton(const UiThemePalette& palette,
+                                       float dpiScale,
+                                       std::uint64_t nowUs,
+                                       float dtSec,
+                                       bool& hasActiveAnim) {
     const float btnSize = 28.0f * dpiScale;
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const bool clicked = ImGui::InvisibleButton("##close_main_btn", ImVec2(btnSize, btnSize));
     const bool hovered = ImGui::IsItemHovered();
     const bool active = ImGui::IsItemActive();
 
+    const float hoverT = closeHoverAnim_.Step((hovered || active) ? 1.0f : 0.0f, dtSec, 18.0f, 0.004f, hasActiveAnim);
+
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 center(pos.x + btnSize * 0.5f, pos.y + btnSize * 0.5f);
     const float radius = btnSize * 0.5f;
 
-    if (active || hovered) {
-        dl->AddCircleFilled(center, radius, ImGui::ColorConvertFloat4ToU32(palette.dangerBg), 24);
-        dl->AddCircle(center, radius - 0.5f, ImGui::ColorConvertFloat4ToU32(palette.dangerText), 24, 0.8f);
+    if (hoverT > 0.01f) {
+        ImVec4 bg = palette.dangerBg;
+        bg.w *= hoverT;
+        const float r = radius * (0.72f + 0.28f * hoverT);
+        dl->AddCircleFilled(center, r, ImGui::ColorConvertFloat4ToU32(bg), 28);
+        ImVec4 rim = palette.dangerText;
+        rim.w *= 0.65f * hoverT;
+        dl->AddCircle(center, r - 0.5f, ImGui::ColorConvertFloat4ToU32(rim), 28, 0.9f);
     }
 
-    const ImU32 crossCol = ImGui::ColorConvertFloat4ToU32(hovered ? palette.dangerText : palette.iconColor);
-    const float arm = 4.8f * dpiScale;
+    const ImU32 crossCol = ImGui::ColorConvertFloat4ToU32(LerpColor(palette.iconColor, palette.dangerText, hoverT));
+    const float arm = (4.6f + 0.4f * hoverT) * dpiScale;
     const float thickness = 1.8f * dpiScale;
     dl->AddLine(ImVec2(center.x - arm, center.y - arm), ImVec2(center.x + arm, center.y + arm), crossCol, thickness);
     dl->AddLine(ImVec2(center.x + arm, center.y - arm), ImVec2(center.x - arm, center.y + arm), crossCol, thickness);
 
     if (clicked) {
-        ripple_.Trigger(center, btnSize * 1.1f, nowMs, 200ULL);
+        ripple_.Trigger(center, btnSize * 1.15f, nowUs, 220ULL);
     }
     if (hovered) {
         DrawGlassTooltip(palette, dpiScale, "隐藏窗口", "Esc");
@@ -266,8 +297,9 @@ void MainWindow::DrawCategoryTabs(const UiThemePalette& palette,
                                   const ImVec2& winMin,
                                   const ImVec2& winMax,
                                   const WallpaperTextureView& wpView,
-                                  std::uint64_t nowMs,
-                                  std::uint64_t& nextDeadlineMs) {
+                                  std::uint64_t nowUs,
+                                  float dtSec,
+                                  bool& hasActiveAnim) {
     static constexpr const char* kLabels[4] = {"全部", "文本", "图片", "文件"};
     static constexpr ClipCategoryTab kTabs[4] = {
         ClipCategoryTab::All,
@@ -294,9 +326,8 @@ void MainWindow::DrawCategoryTabs(const UiThemePalette& palette,
     const float segH = trackHeight - innerPad * 2.0f;
     const int curIdx = static_cast<int>(activeTab_);
 
-    const float animT = tabIndicatorTransition_.Evaluate(nowMs, nextDeadlineMs);
-    const float visualIdx = static_cast<float>(prevTabIndex_) +
-                            (static_cast<float>(curIdx) - static_cast<float>(prevTabIndex_)) * animT;
+    // 连续可打断阻尼插值：连点多个分类胶囊无跳变，满帧贴合刷新率
+    const float visualIdx = tabIndicatorPos_.Step(static_cast<float>(curIdx), dtSec, 18.0f, 0.002f, hasActiveAnim);
     const ImVec2 indicatorMin(trackMin.x + innerPad + visualIdx * segW, trackMin.y + innerPad);
     const ImVec2 indicatorMax(indicatorMin.x + segW, indicatorMin.y + segH);
     const float indicatorRadius = segH * 0.5f;
@@ -319,19 +350,18 @@ void MainWindow::DrawCategoryTabs(const UiThemePalette& palette,
         const bool hovered = ImGui::IsItemHovered();
         ImGui::PopID();
 
-        const bool isSelected = (curIdx == i);
-        if (!isSelected && hovered) {
+        const float closeness = std::clamp(1.0f - std::fabs(visualIdx - static_cast<float>(i)), 0.0f, 1.0f);
+        if (closeness < 0.5f && hovered) {
             dl->AddRectFilled(segMin, segMax, ImGui::ColorConvertFloat4ToU32(palette.brandBlueHoverBg), indicatorRadius);
         }
 
-        DrawCenteredTextInRect(dl, segMin, segMax, isSelected ? palette.onAccentText : palette.textPrimary, kLabels[i]);
+        const ImVec4 textColor = LerpColor(palette.textPrimary, palette.onAccentText, closeness);
+        DrawCenteredTextInRect(dl, segMin, segMax, textColor, kLabels[i]);
 
         if (clicked) {
-            ripple_.Trigger(ImGui::GetMousePos(), segW * 0.85f, nowMs, 220ULL);
+            ripple_.Trigger(ImGui::GetMousePos(), segW * 0.85f, nowUs, 260ULL);
             if (activeTab_ != kTabs[i]) {
-                prevTabIndex_ = curIdx;
                 activeTab_ = kTabs[i];
-                tabIndicatorTransition_.Start(nowMs, 180ULL, (i > curIdx) ? 1.0f : -1.0f);
                 pageIndex_ = 0;
                 dirty_ = true;
             }
@@ -469,7 +499,9 @@ void MainWindow::DrawHistoryCard(std::size_t index,
                                  const ImVec2& winMin,
                                  const ImVec2& winMax,
                                  const WallpaperTextureView& wpView,
-                                 std::uint64_t nowMs) {
+                                 std::uint64_t nowUs,
+                                 float dtSec,
+                                 bool& hasActiveAnim) {
     ImGui::PushID(static_cast<int>(item.id & 0x7FFFFFFFLL));
     ImGui::PushID(static_cast<int>((item.id >> 31) & 0x7FFFFFFFLL));
 
@@ -507,15 +539,31 @@ void MainWindow::DrawHistoryCard(std::size_t index,
     const bool cardHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
     ImDrawList* cardDl = ImGui::GetWindowDrawList();
 
-    ImVec4 glassTint = isSelected ? palette.cardSelectedBg : palette.cardBg;
-    if (hasWallpaper) {
-        glassTint.w = isSelected ? 0.80f : (cardHovered ? 0.78f : 0.70f);
-    } else if (cardHovered && !isSelected) {
-        glassTint = palette.brandBlueHoverBg;
+    // 卡片悬停与选中平滑过渡，鼠标划过列表柔和渐变
+    float& hoverWeight = cardHoverBlend_[item.id];
+    const float targetHover = (cardHovered || isSelected) ? 1.0f : 0.0f;
+    const float diffHover = targetHover - hoverWeight;
+    if (std::fabs(diffHover) <= 0.004f) {
+        hoverWeight = targetHover;
+    } else {
+        hoverWeight += diffHover * (1.0f - std::exp(-16.0f * std::clamp(dtSec, 0.001f, 0.050f)));
+        if (std::fabs(targetHover - hoverWeight) <= 0.004f) {
+            hoverWeight = targetHover;
+        } else {
+            hasActiveAnim = true;
+        }
     }
+
+    ImVec4 baseGlass = palette.cardBg;
+    ImVec4 hoverGlass = isSelected ? palette.cardSelectedBg : palette.brandBlueHoverBg;
+    if (hasWallpaper) {
+        baseGlass.w = 0.70f;
+        hoverGlass.w = isSelected ? 0.82f : 0.78f;
+    }
+    const ImVec4 glassTint = LerpColor(baseGlass, hoverGlass, hoverWeight);
     const ImVec4 cardBorder = item.assetMissing
                                   ? palette.dangerText
-                                  : (isSelected ? palette.brandBlue : (cardHovered ? palette.brandBlue : palette.cardBorder));
+                                  : LerpColor(palette.cardBorder, palette.brandBlue, isSelected ? 1.0f : hoverWeight * 0.75f);
 
     WallpaperManager::DrawGlassPanel(
         cardDl,
@@ -529,7 +577,7 @@ void MainWindow::DrawHistoryCard(std::size_t index,
         glassTint,
         cardBorder,
         12.0f * dpiScale,
-        isSelected ? 1.6f : 1.0f);
+        isSelected ? 1.6f : (1.0f + 0.35f * hoverWeight));
 
     if (isSelected) {
         cardDl->AddRectFilled(
@@ -746,7 +794,7 @@ void MainWindow::DrawHistoryCard(std::size_t index,
     cardDl->PopClipRect();
 
     if (!actionButtonClicked && !actionButtonHovered && cardHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        ripple_.Trigger(ImGui::GetMousePos(), cardSize.x * 0.45f, nowMs, 220ULL);
+        ripple_.Trigger(ImGui::GetMousePos(), cardSize.x * 0.45f, nowUs, 260ULL);
         selectedClipId_ = item.id;
         CommitSelection(item.id, true);
     }
@@ -865,19 +913,40 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     const UiThemePalette& palette = (ctx.palette != nullptr) ? *ctx.palette : fallbackPalette;
     const float dpiScale = std::max(1.0f, ctx.dpiScale);
 
+    if (statusBannerArmed_ && !statusBanner_.empty()) {
+        statusBannerArmed_ = false;
+        statusBannerStartMs_ = ctx.nowMs;
+        statusBannerExpireMs_ = ctx.nowMs + kToastDurationMs;
+    }
+
+    float toastAlpha = 1.0f;
     if (!statusBanner_.empty() && statusBannerExpireMs_ > 0ULL) {
         if (ctx.nowMs >= statusBannerExpireMs_) {
             statusBanner_.clear();
+            statusBannerStartMs_ = 0ULL;
             statusBannerExpireMs_ = 0ULL;
-        } else if (ctx.requestedNextDeadlineMs == 0ULL || statusBannerExpireMs_ < ctx.requestedNextDeadlineMs) {
-            ctx.requestedNextDeadlineMs = statusBannerExpireMs_;
+        } else {
+            const std::uint64_t elapsed = (ctx.nowMs > statusBannerStartMs_) ? (ctx.nowMs - statusBannerStartMs_) : 0ULL;
+            const std::uint64_t remaining = statusBannerExpireMs_ - ctx.nowMs;
+            if (elapsed < 200ULL) {
+                toastAlpha = EaseM3EmphasizedDecelerate(static_cast<float>(elapsed) / 200.0f);
+                ctx.hasActiveAnimation = true;
+            } else if (remaining < 260ULL) {
+                toastAlpha = static_cast<float>(remaining) / 260.0f;
+                ctx.hasActiveAnimation = true;
+            } else {
+                const std::uint64_t fadeStartMs = statusBannerExpireMs_ - 260ULL;
+                if (ctx.requestedNextDeadlineMs == 0ULL || fadeStartMs < ctx.requestedNextDeadlineMs) {
+                    ctx.requestedNextDeadlineMs = fadeStartMs;
+                }
+            }
         }
     }
 
-    // 评估 M3 视图进场切换动画（柔和上浮淡入，避免横向偏移导致右侧边缘裁切）
-    const float enterT = enterTransition_.Evaluate(ctx.nowMs, ctx.requestedNextDeadlineMs);
-    const float enterAlpha = 0.30f + 0.70f * enterT;
-    const float enterLiftY = (1.0f - enterT) * 8.0f * dpiScale;
+    // 评估 M3 视图进场切换动画（微秒时钟 + 首帧起播，柔和上浮淡入）
+    const float enterT = enterTransition_.Evaluate(ctx.nowUs, ctx.hasActiveAnimation);
+    const float enterAlpha = 0.15f + 0.85f * enterT;
+    const float enterLiftY = (1.0f - enterT) * 12.0f * dpiScale;
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -944,7 +1013,7 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     bgDl->PopClipRect();
 
     if (statusClicked) {
-        ripple_.Trigger(ImGui::GetMousePos(), pillW * 0.6f, ctx.nowMs, 220ULL);
+        ripple_.Trigger(ImGui::GetMousePos(), pillW * 0.6f, ctx.nowUs, 260ULL);
         if (actions_.onTogglePause) {
             actions_.onTogglePause();
         }
@@ -969,23 +1038,23 @@ void MainWindow::Render(FrameRenderContext& ctx) {
 
     ImGui::SameLine();
     ImGui::SetCursorPosX(rightIconsStartX);
-    if (DrawSettingsGearButton(palette, dpiScale, ctx.nowMs)) {
+    if (DrawSettingsGearButton(palette, dpiScale, ctx.nowUs, ctx.dtSec, ctx.hasActiveAnimation)) {
         if (actions_.onOpenSettings) {
             actions_.onOpenSettings();
         }
     }
     if (ctx.borderless) {
         ImGui::SameLine(0.0f, 6.0f * dpiScale);
-        if (DrawCloseWindowButton(palette, dpiScale, ctx.nowMs)) {
+        if (DrawCloseWindowButton(palette, dpiScale, ctx.nowUs, ctx.dtSec, ctx.hasActiveAnimation)) {
             if (actions_.onHideWindow) {
                 actions_.onHideWindow();
             }
         }
     }
 
-    // 2. 顶部 4 个 M3 分段玻璃分类标签（带 180ms 滑动胶囊动画）
+    // 2. 顶部 4 个 M3 分段玻璃分类标签（连续阻尼胶囊动画）
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4.0f * dpiScale);
-    DrawCategoryTabs(palette, dpiScale, winMin, winMax, wpView, ctx.nowMs, ctx.requestedNextDeadlineMs);
+    DrawCategoryTabs(palette, dpiScale, winMin, winMax, wpView, ctx.nowUs, ctx.dtSec, ctx.hasActiveAnimation);
 
     // 3. M3 全圆角玻璃搜索栏 + 清空入口
     if (focusSearchNextFrame_) {
@@ -1028,12 +1097,17 @@ void MainWindow::Render(FrameRenderContext& ctx) {
         ImGui::PopStyleColor();
     }
     if (!statusBanner_.empty()) {
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, enterAlpha * toastAlpha);
         const ImVec2 toastPos = ImGui::GetCursorScreenPos();
         const float toastW = ImGui::GetContentRegionAvail().x;
         const float toastPadX = 10.0f * dpiScale;
         const float toastPadY = 5.0f * dpiScale;
         const ImVec2 textSz = ImGui::CalcTextSize(statusBanner_.c_str(), nullptr, false, std::max(40.0f, toastW - toastPadX * 2.0f));
         const ImVec2 toastMax(toastPos.x + toastW, toastPos.y + textSz.y + toastPadY * 2.0f);
+        ImVec4 toastBgCol = palette.toastBg;
+        toastBgCol.w *= toastAlpha;
+        ImVec4 toastBorderCol = statusBannerWarning_ ? palette.warningText : palette.toastBorder;
+        toastBorderCol.w *= toastAlpha;
         WallpaperManager::DrawGlassPanel(
             bgDl,
             toastPos,
@@ -1043,8 +1117,8 @@ void MainWindow::Render(FrameRenderContext& ctx) {
             wpView,
             wallpaperConfig_,
             palette,
-            palette.toastBg,
-            statusBannerWarning_ ? palette.warningText : palette.toastBorder,
+            toastBgCol,
+            toastBorderCol,
             10.0f * dpiScale,
             1.0f);
         ImGui::SetCursorScreenPos(ImVec2(toastPos.x + toastPadX, toastPos.y + toastPadY));
@@ -1052,6 +1126,7 @@ void MainWindow::Render(FrameRenderContext& ctx) {
         ImGui::TextColored(statusBannerWarning_ ? palette.warningText : palette.pinBadgeText, "%s", statusBanner_.c_str());
         ImGui::PopTextWrapPos();
         ImGui::SetCursorScreenPos(ImVec2(toastPos.x, toastMax.y + 4.0f * dpiScale));
+        ImGui::PopStyleVar(1);
     }
 
     // 4. 剪贴板历史毛玻璃卡片列表区（启用 AlwaysUseWindowPadding 保证四周均匀留白）
@@ -1068,7 +1143,33 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14.0f * dpiScale);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9.0f * dpiScale, 9.0f * dpiScale));
-    ImGui::BeginChild("ClipListRegion", ImVec2(0.0f, -footerHeight), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::BeginChild("ClipListRegion",
+                      ImVec2(0.0f, -footerHeight),
+                      ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_NoScrollWithMouse);
+
+    // 列表阻尼滚轮：滚轮输入叠加到目标滚动位置，按 VSync 平滑收敛，静止即停止重绘
+    const float currentScroll = ImGui::GetScrollY();
+    const float maxScroll = ImGui::GetScrollMaxY();
+    if (!listScrollY_.initialized || std::fabs(currentScroll - listScrollY_.current) > 2.5f) {
+        listScrollY_.Snap(currentScroll);
+        listScrollActive_ = false;
+    }
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (std::fabs(wheel) > 0.001f) {
+            listScrollY_.target = std::clamp(listScrollY_.target - wheel * 84.0f * dpiScale, 0.0f, maxScroll);
+            listScrollActive_ = true;
+        }
+    }
+    if (listScrollActive_) {
+        const float clampedTarget = std::clamp(listScrollY_.target, 0.0f, maxScroll);
+        const float nextY = listScrollY_.Step(clampedTarget, ctx.dtSec, 16.0f, 0.4f, ctx.hasActiveAnimation);
+        ImGui::SetScrollY(nextY);
+        if (std::fabs(nextY - clampedTarget) <= 0.4f) {
+            listScrollActive_ = false;
+        }
+    }
 
     if (items_.empty()) {
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 24.0f * dpiScale);
@@ -1108,7 +1209,7 @@ void MainWindow::Render(FrameRenderContext& ctx) {
         ImGui::PopTextWrapPos();
     } else {
         for (std::size_t i = 0; i < items_.size(); ++i) {
-            DrawHistoryCard(i, items_[i], palette, dpiScale, winMin, winMax, wpView, ctx.nowMs);
+            DrawHistoryCard(i, items_[i], palette, dpiScale, winMin, winMax, wpView, ctx.nowUs, ctx.dtSec, ctx.hasActiveAnimation);
         }
     }
 
@@ -1194,7 +1295,7 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     HandleKeyboardNavigation(ctx.imeComposing);
 
     ripple_.DrawAndAdvance(
-        ImGui::GetForegroundDrawList(), winMin, winMax, palette.rippleColor, ctx.nowMs, ctx.requestedNextDeadlineMs);
+        ImGui::GetForegroundDrawList(), winMin, winMax, palette.rippleColor, ctx.nowUs, ctx.hasActiveAnimation);
 
     if (ctx.borderless) {
         ImGui::GetForegroundDrawList()->AddRect(

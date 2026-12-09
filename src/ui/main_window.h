@@ -162,15 +162,24 @@ public:
 
 private:
     std::optional<core::ClipKind> CurrentKindFilter() const noexcept;
-    bool DrawSettingsGearButton(const UiThemePalette& palette, float dpiScale, std::uint64_t nowMs);
-    bool DrawCloseWindowButton(const UiThemePalette& palette, float dpiScale, std::uint64_t nowMs);
+    bool DrawSettingsGearButton(const UiThemePalette& palette,
+                                float dpiScale,
+                                std::uint64_t nowUs,
+                                float dtSec,
+                                bool& hasActiveAnim);
+    bool DrawCloseWindowButton(const UiThemePalette& palette,
+                               float dpiScale,
+                               std::uint64_t nowUs,
+                               float dtSec,
+                               bool& hasActiveAnim);
     void DrawCategoryTabs(const UiThemePalette& palette,
                           float dpiScale,
                           const ImVec2& winMin,
                           const ImVec2& winMax,
                           const WallpaperTextureView& wpView,
-                          std::uint64_t nowMs,
-                          std::uint64_t& nextDeadlineMs);
+                          std::uint64_t nowUs,
+                          float dtSec,
+                          bool& hasActiveAnim);
     void DrawHistoryCard(std::size_t index,
                          const core::ClipSummary& item,
                          const UiThemePalette& palette,
@@ -178,7 +187,9 @@ private:
                          const ImVec2& winMin,
                          const ImVec2& winMax,
                          const WallpaperTextureView& wpView,
-                         std::uint64_t nowMs);
+                         std::uint64_t nowUs,
+                         float dtSec,
+                         bool& hasActiveAnim);
     void OpenDetailPreview(std::int64_t clipId);
     void DrawDetailPreviewPopup(const UiThemePalette& palette, float dpiScale);
     void RefreshData();
@@ -215,12 +226,18 @@ private:
     std::string hotkeyNotice_;
     std::string statusBanner_;
     bool statusBannerWarning_ = false;
+    bool statusBannerArmed_ = false;
+    std::uint64_t statusBannerStartMs_ = 0;
     std::uint64_t statusBannerExpireMs_ = 0;
 
-    /** M3 视图进场动画、分类滑动指示器与点击轻涟漪状态 */
+    /** M3 高帧率 VSync 过渡、连续弹簧胶囊、悬停渐变、阻尼滚动与点击轻涟漪状态 */
     TransitionAnimator enterTransition_;
-    TransitionAnimator tabIndicatorTransition_;
-    int prevTabIndex_ = 0;
+    SmoothFloat tabIndicatorPos_;
+    SmoothFloat gearHoverAnim_;
+    SmoothFloat closeHoverAnim_;
+    SmoothFloat listScrollY_;
+    bool listScrollActive_ = false;
+    std::unordered_map<std::int64_t, float> cardHoverBlend_;
     RippleState ripple_;
 };
 

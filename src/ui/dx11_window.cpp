@@ -14,6 +14,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 
@@ -85,8 +86,15 @@ Dx11Window::~Dx11Window() {
     Destroy();
 }
 
+std::uint64_t Dx11Window::NowMonotonicUs() noexcept {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
 std::uint64_t Dx11Window::NowMonotonicMs() noexcept {
-    return static_cast<std::uint64_t>(GetTickCount64());
+    return NowMonotonicUs() / 1000ULL;
 }
 
 bool Dx11Window::Create(HINSTANCE instance,
@@ -262,10 +270,11 @@ int Dx11Window::RunMessageLoop() {
             scheduler_.MarkDirty();
         }
 
-        // 4. 仅在 dirty、输入收敛帧或动画到期时才执行 NewFrame -> Render -> Present
-        const std::uint64_t nowMs = NowMonotonicMs();
+        // 4. 仅在 dirty、连续动画、输入收敛帧或定时到期时才执行 NewFrame -> Render -> Present
+        const std::uint64_t nowUs = NowMonotonicUs();
+        const std::uint64_t nowMs = nowUs / 1000ULL;
         if (scheduler_.ShouldRenderNow(nowMs)) {
-            RenderFrame(nowMs);
+            RenderFrame(nowUs);
         }
 
         // 在 ImGui 帧完全结束后安全执行延后动作（如视图切换、改变样式、原生选图对话框）
@@ -673,42 +682,28 @@ LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
 }
 
 bool Dx11Window::CreateDeviceD3D(HWND hwnd) {
-    DXGI_SWAP_CHAIN_DESC sd{};
-    sd.BufferCount = 2;
-    sd.BufferDesc.Width = 0;
-    sd.BufferDesc.Height = 0;
-    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferDesc.RefreshRate.Numerator = 60;
-    sd.BufferDesc.RefreshRate.Denominator = 1;
-    sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = hwnd;
-    sd.SampleDesc.Count = 1;
-    sd.SampleDesc.Quality = 0;
-    sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
     const D3D_FEATURE_LEVEL featureLevels[2] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL achievedLevel{};
 
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(
-        nullptr,
-        D3D_DRIVER_TYPE_HARDWARE,
-        nullptr,
-        0,
-        featureLevels,
-        2,
-        D3D11_SDK_VERSION,
-        &sd,
-        &swapChain_,
-        &d3dDevice_,
-        &achievedLevel,
-        &d3dDeviceContext_);
+    auto tryCreate = [&](D3D_DRIVER_TYPE driverType, DXGI_SWAP_EFFECT swapEffect) -> HRESULT {
+        DXGI_SWAP_CHAIN_DESC sd{};
+        sd.BufferCount = 2;
+        sd.BufferDesc.Width = 0;
+        sd.BufferDesc.Height = 0;
+        sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.BufferDesc.RefreshRate.Numerator = 0;
+        sd.BufferDesc.RefreshRate.Denominator = 1;
+        sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.OutputWindow = hwnd;
+        sd.SampleDesc.Count = 1;
+        sd.SampleDesc.Quality = 0;
+        sd.Windowed = TRUE;
+        sd.SwapEffect = swapEffect;
 
-    if (hr == DXGI_ERROR_UNSUPPORTED) {
-        hr = D3D11CreateDeviceAndSwapChain(
+        return D3D11CreateDeviceAndSwapChain(
             nullptr,
-            D3D_DRIVER_TYPE_WARP,
+            driverType,
             nullptr,
             0,
             featureLevels,
@@ -719,6 +714,18 @@ bool Dx11Window::CreateDeviceD3D(HWND hwnd) {
             &d3dDevice_,
             &achievedLevel,
             &d3dDeviceContext_);
+    };
+
+    // 优先启用 Win10/11 现代低延迟 Flip 交换链（直连 DWM VSync），老环境自动回退 DISCARD / WARP
+    HRESULT hr = tryCreate(D3D_DRIVER_TYPE_HARDWARE, DXGI_SWAP_EFFECT_FLIP_DISCARD);
+    if (FAILED(hr)) {
+        hr = tryCreate(D3D_DRIVER_TYPE_HARDWARE, DXGI_SWAP_EFFECT_DISCARD);
+    }
+    if (FAILED(hr)) {
+        hr = tryCreate(D3D_DRIVER_TYPE_WARP, DXGI_SWAP_EFFECT_FLIP_DISCARD);
+    }
+    if (FAILED(hr)) {
+        hr = tryCreate(D3D_DRIVER_TYPE_WARP, DXGI_SWAP_EFFECT_DISCARD);
     }
 
     if (FAILED(hr)) {
@@ -929,10 +936,18 @@ void Dx11Window::ApplyWindowOpacity() noexcept {
     SetLayeredWindowAttributes(hwnd_, 0, alpha, LWA_ALPHA);
 }
 
-void Dx11Window::RenderFrame(std::uint64_t nowMs) {
+void Dx11Window::RenderFrame(std::uint64_t nowUs) {
     if (!imguiInitialized_ || swapChain_ == nullptr || mainRenderTargetView_ == nullptr) {
         return;
     }
+
+    const std::uint64_t nowMs = nowUs / 1000ULL;
+    float dtSec = 1.0f / 60.0f;
+    if (lastFrameUs_ != 0ULL && nowUs > lastFrameUs_) {
+        const float rawDt = static_cast<float>(nowUs - lastFrameUs_) / 1000000.0f;
+        dtSec = std::clamp(rawDt, 0.001f, 0.050f);
+    }
+    lastFrameUs_ = nowUs;
 
     // 帧开始前消耗既有脏标记，确保渲染回调期间新触发的脏标记不会被帧末覆盖清零
     scheduler_.BeginFrame();
@@ -958,23 +973,24 @@ void Dx11Window::RenderFrame(std::uint64_t nowMs) {
     ctx.borderless = appearance_.borderlessWindow;
     ctx.dpiScale = dpiScale_;
     ctx.palette = &palette_;
+    ctx.nowUs = nowUs;
     ctx.nowMs = nowMs;
+    ctx.dtSec = dtSec;
+    ctx.hasActiveAnimation = false;
     ctx.requestedNextDeadlineMs = 0;
 
     if (callbacks_.onRender) {
         callbacks_.onRender(ctx);
     }
 
-    // 仅在活跃拖动/文本光标闪烁/Toast 倒计时期间安排定时唤醒；静止浏览时保持 0 定时重绘
-    std::uint64_t nextDeadline = ctx.requestedNextDeadlineMs;
+    // 连续动画或鼠标拖动期间开启 VSync 满帧驱动；播完自动关闭回归低功耗阻塞等待
     const ImGuiIO& io = ImGui::GetIO();
     const bool anyMouseDown = io.MouseDown[0] || io.MouseDown[1] || io.MouseDown[2];
-    if (windowFocused_ && anyMouseDown && ImGui::IsAnyItemActive()) {
-        const std::uint64_t dragDeadline = nowMs + 16ULL;
-        if (nextDeadline == 0ULL || dragDeadline < nextDeadline) {
-            nextDeadline = dragDeadline;
-        }
-    } else if (windowFocused_ && io.WantTextInput && ImGui::IsAnyItemActive()) {
+    const bool continuousDrag = (windowFocused_ && anyMouseDown && ImGui::IsAnyItemActive());
+    scheduler_.SetContinuousAnimation(ctx.hasActiveAnimation || continuousDrag);
+
+    std::uint64_t nextDeadline = ctx.requestedNextDeadlineMs;
+    if (!continuousDrag && !ctx.hasActiveAnimation && windowFocused_ && io.WantTextInput && ImGui::IsAnyItemActive()) {
         const std::uint64_t blinkDeadline = nowMs + 530ULL;
         if (nextDeadline == 0ULL || blinkDeadline < nextDeadline) {
             nextDeadline = blinkDeadline;

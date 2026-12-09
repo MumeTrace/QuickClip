@@ -374,7 +374,7 @@ QC_TEST(MainWindowSearchInsertSelectionStabilityAndHideReshow) {
 }
 
 /**
- * @brief 验证 M3 缓动过渡动画期限收敛（播完即归零零空闲重绘）与毛玻璃模糊图像生成
+ * @brief 验证 M3 微秒级缓动过渡、首帧预约起播、SmoothFloat 阻尼收敛、VSync 连续动画调度与毛玻璃模糊生成
  */
 QC_TEST(M3TransitionAnimatorAndFrostedBlurGeneration) {
     // 1. M3 Emphasized Decelerate 曲线单调且边界为 [0, 1]
@@ -383,23 +383,57 @@ QC_TEST(M3TransitionAnimatorAndFrostedBlurGeneration) {
     const float mid = EaseM3EmphasizedDecelerate(0.5f);
     QC_ASSERT_TRUE(mid > 0.7f && mid < 1.0f);
 
-    // 2. 过渡动画期间请求 16ms 刷新期限，播完后立即失活且不再写入期限
+    // 2. 预约首帧起播（ArmOnNextFrame）：首帧返回 0 并开启连续动画，200ms 后精确收敛失活
     TransitionAnimator anim;
-    anim.Start(1000ULL, 200ULL, 1.0f);
+    anim.ArmOnNextFrame(200ULL, 1.0f);
     QC_ASSERT_TRUE(anim.IsActive());
 
-    std::uint64_t deadline = 0ULL;
-    const float p1 = anim.Evaluate(1050ULL, deadline);
-    QC_ASSERT_TRUE(p1 > 0.0f && p1 < 1.0f);
-    QC_ASSERT_EQ(1066ULL, deadline);
+    bool hasAnim = false;
+    const float p0 = anim.Evaluate(1'000'000ULL, hasAnim);
+    QC_ASSERT_TRUE(std::fabs(p0 - 0.0f) < 1e-6f);
+    QC_ASSERT_TRUE(hasAnim);
 
-    std::uint64_t doneDeadline = 0ULL;
-    const float pDone = anim.Evaluate(1200ULL, doneDeadline);
+    hasAnim = false;
+    const float pMid = anim.Evaluate(1'080'000ULL, hasAnim);
+    QC_ASSERT_TRUE(pMid > 0.0f && pMid < 1.0f);
+    QC_ASSERT_TRUE(hasAnim);
+
+    hasAnim = false;
+    const float pDone = anim.Evaluate(1'200'000ULL, hasAnim);
     QC_ASSERT_TRUE(std::fabs(pDone - 1.0f) < 1e-6f);
     QC_ASSERT_FALSE(anim.IsActive());
-    QC_ASSERT_EQ(0ULL, doneDeadline);
+    QC_ASSERT_FALSE(hasAnim);
 
-    // 3. 毛玻璃模糊纹理生成：保持不透明与有效像素，且将高对比棋盘格平滑模糊
+    // 3. SmoothFloat 阻尼平滑：中途持续请求 VSync，逼近后自动吸附并停止请求动画
+    SmoothFloat sf;
+    sf.Snap(0.0f);
+    bool smoothActive = false;
+    const float step1 = sf.Step(1.0f, 1.0f / 120.0f, 18.0f, 0.002f, smoothActive);
+    QC_ASSERT_TRUE(step1 > 0.05f && step1 < 0.5f);
+    QC_ASSERT_TRUE(smoothActive);
+    for (int i = 0; i < 120; ++i) {
+        smoothActive = false;
+        sf.Step(1.0f, 1.0f / 60.0f, 18.0f, 0.002f, smoothActive);
+    }
+    QC_ASSERT_TRUE(std::fabs(sf.current - 1.0f) < 1e-5f);
+    QC_ASSERT_FALSE(smoothActive);
+
+    // 4. RenderScheduler 连续动画态直通 VSync（wait=0），关闭后立刻回 INFINITE 零空闲 Present
+    RenderScheduler sched;
+    sched.SetVisible(true);
+    while (sched.ShouldRenderNow(1000)) {
+        sched.BeginFrame();
+        sched.OnFramePresented(1000);
+    }
+    QC_ASSERT_EQ(RenderScheduler::kWaitInfinite, sched.ComputeWaitTimeoutMs(1000));
+    sched.SetContinuousAnimation(true);
+    QC_ASSERT_TRUE(sched.ShouldRenderNow(1010));
+    QC_ASSERT_EQ(0U, sched.ComputeWaitTimeoutMs(1010));
+    sched.SetContinuousAnimation(false);
+    QC_ASSERT_FALSE(sched.ShouldRenderNow(1020));
+    QC_ASSERT_EQ(RenderScheduler::kWaitInfinite, sched.ComputeWaitTimeoutMs(1020));
+
+    // 5. 毛玻璃模糊纹理生成：保持不透明与有效像素，且将高对比棋盘格平滑模糊
     DecodedRgbaImage checkerboard;
     checkerboard.width = 64U;
     checkerboard.height = 32U;
@@ -419,7 +453,6 @@ QC_TEST(M3TransitionAnimatorAndFrostedBlurGeneration) {
     QC_ASSERT_EQ(64U, blurred.width);
     QC_ASSERT_EQ(32U, blurred.height);
     QC_ASSERT_EQ(checkerboard.rgba.size(), blurred.rgba.size());
-    // 中心像素在 3-pass 模糊后应趋近中间灰度，而非原始 20 或 240
     const std::size_t centerOff = (16U * 64U + 32U) * 4U;
     QC_ASSERT_TRUE(blurred.rgba[centerOff + 0] > 70U && blurred.rgba[centerOff + 0] < 190U);
     QC_ASSERT_EQ(255U, static_cast<unsigned>(blurred.rgba[centerOff + 3]));

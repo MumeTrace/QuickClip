@@ -55,9 +55,15 @@ struct FrameRenderContext {
     float dpiScale = 1.0f;
     /** 当前解析后的语义调色板 */
     const UiThemePalette* palette = nullptr;
+    /** 当前高精度单调时钟微秒值（QueryPerformanceCounter / steady_clock） */
+    std::uint64_t nowUs = 0;
     /** 当前单调时钟毫秒值 */
     std::uint64_t nowMs = 0;
-    /** 视图可写入下一次动画或轻提示到期的单调时钟毫秒值（0 表示无定时需求） */
+    /** 与上一渲染帧之间的真实时间间隔（秒，限幅至 [0.001, 0.050]，供帧率无关阻尼动画使用） */
+    float dtSec = 1.0f / 60.0f;
+    /** 视图可置为 true 表示仍有连续平滑动画在播放，宿主将直通硬件 VSync 满帧驱动，播完自动归零 */
+    bool hasActiveAnimation = false;
+    /** 视图可写入下一次低频定时到期时刻（毫秒，如 Toast 自动消隐，0 表示无定时需求） */
     std::uint64_t requestedNextDeadlineMs = 0;
 };
 
@@ -230,10 +236,11 @@ private:
     void RefreshSystemThemeAndDwm() noexcept;
     void ApplyWindowStyleAndFrame() noexcept;
     void ApplyWindowOpacity() noexcept;
-    void RenderFrame(std::uint64_t nowMs);
+    void RenderFrame(std::uint64_t nowUs);
     void FlushPendingUiActions();
     void ResetStuckMouseButtons() noexcept;
     void PositionWindowForShow() noexcept;
+    static std::uint64_t NowMonotonicUs() noexcept;
     static std::uint64_t NowMonotonicMs() noexcept;
 
     HINSTANCE instance_ = nullptr;
@@ -263,6 +270,7 @@ private:
     int logicalHeight_ = 520;
     UINT pendingResizeWidth_ = 0;
     UINT pendingResizeHeight_ = 0;
+    std::uint64_t lastFrameUs_ = 0;
 
     RenderScheduler scheduler_;
     /** 延后到单帧渲染完成后的安全主线程动作队列 */
