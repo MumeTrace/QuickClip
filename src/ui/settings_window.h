@@ -119,6 +119,11 @@ public:
     void OpenDefaultTab() noexcept;
 
     /**
+     * @brief 启动设置页进场切换动画（direction: +1 从剪贴板右滑进场，0 轻淡入）
+     */
+    void PlayEnterTransition(float direction = 1.0f) noexcept;
+
+    /**
      * @brief 标记原生文件选择框的打开/关闭态（防止弹窗期间主窗口失焦隐藏）
      */
     void SetNativeDialogOpen(bool open) noexcept { nativeDialogOpen_ = open; }
@@ -157,11 +162,18 @@ private:
     const core::WallpaperConfig& AppliedWallpaperFor(WallpaperTarget target) const noexcept;
     core::WallpaperConfig& AppliedWallpaperFor(WallpaperTarget target) noexcept;
 
-    bool DrawCloseWindowButton(const UiThemePalette& palette, float dpiScale);
-    void RenderStorageTab(const UiThemePalette& palette, float dpiScale, bool hasWallpaper);
-    void RenderGeneralTab(const UiThemePalette& palette, float dpiScale, bool hasWallpaper);
-    void RenderWallpaperEditorCard(const UiThemePalette& palette, float dpiScale, bool hasWallpaper);
-    void RenderAboutTab(const UiThemePalette& palette, float dpiScale, bool hasWallpaper);
+    struct GlassRenderContext {
+        ImVec2 winMin{};
+        ImVec2 winMax{};
+        WallpaperTextureView wpView{};
+        std::uint64_t nowMs = 0;
+    };
+
+    bool DrawCloseWindowButton(const UiThemePalette& palette, float dpiScale, std::uint64_t nowMs);
+    void RenderStorageTab(const UiThemePalette& palette, float dpiScale, const GlassRenderContext& glass);
+    void RenderGeneralTab(const UiThemePalette& palette, float dpiScale, const GlassRenderContext& glass);
+    void RenderWallpaperEditorCard(const UiThemePalette& palette, float dpiScale, const GlassRenderContext& glass);
+    void RenderAboutTab(const UiThemePalette& palette, float dpiScale, const GlassRenderContext& glass);
     void RenderConfirmModal(const UiThemePalette& palette, float dpiScale);
 
     storage::SqliteStorage& storage_;
@@ -205,6 +217,13 @@ private:
     ConfirmModalKind activeModal_ = ConfirmModalKind::None;
     std::string modalTitle_;
     std::string modalDetail_;
+
+    /** M3 视图进场动画、导航胶囊滑动、内容切换淡入与点击轻涟漪 */
+    TransitionAnimator enterTransition_;
+    TransitionAnimator navIndicatorTransition_;
+    TransitionAnimator tabBodyTransition_;
+    int prevNavIndex_ = 0;
+    RippleState ripple_;
 };
 
 }  // namespace quickclip::ui

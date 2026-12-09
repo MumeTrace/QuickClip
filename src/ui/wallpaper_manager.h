@@ -63,11 +63,13 @@ struct WallpaperTextureView {
     bool failed = false;
     /** 失败时的脱敏提示文本（不暴露完整磁盘路径） */
     std::string statusText;
-    /** 渲染线程持有的 D3D11 SRV 指针 */
+    /** 渲染线程持有的原图 D3D11 SRV 指针 */
     ID3D11ShaderResourceView* srv = nullptr;
-    /** 纹理宽度（像素） */
+    /** 渲染线程持有的预计算毛玻璃模糊纹理 SRV 指针（用于玻璃卡片透射） */
+    ID3D11ShaderResourceView* blurredSrv = nullptr;
+    /** 原图纹理宽度（像素） */
     std::uint32_t width = 0;
-    /** 纹理高度（像素） */
+    /** 原图纹理高度（像素） */
     std::uint32_t height = 0;
 };
 
@@ -213,16 +215,20 @@ public:
     static bool BrowseLocalImageFile(HWND owner, std::filesystem::path& outPath);
 
     /**
-     * @brief 按统一绘制顺序在指定矩形内绘制壁纸底图与增强对比遮罩（预览与实际窗口共用）
+     * @brief 为给定 RGBA32 原图生成低分辨率高斯近似毛玻璃模糊图像（后台调用，供玻璃卡片透射与单测使用）
      *
-     * @param drawList ImGui 绘制列表
-     * @param rectMin 目标矩形左上角
-     * @param rectMax 目标矩形右下角
-     * @param texView 壁纸纹理视图
-     * @param config 裁剪中心、缩放与遮罩配置
-     * @param palette 当前主题调色板（高对比度模式自动增强遮罩确保可读性）
-     * @param rounding 可选圆角半径
-     * @return true 实际绘制了壁纸纹理；false 回退为纯色背景
+     * @param source 源 RGBA32 图像
+     * @param maxBlurEdge 模糊纹理最大边长（默认 256 像素，极低显存与计算开销）
+     * @param radius 盒式模糊半径（3 次叠代近似高斯模糊）
+     * @return modules::image::DecodedRgbaImage 模糊后的 RGBA32 图像
+     */
+    static modules::image::DecodedRgbaImage GenerateFrostedBlurImage(
+        const modules::image::DecodedRgbaImage& source,
+        std::uint32_t maxBlurEdge = 256U,
+        int radius = 7);
+
+    /**
+     * @brief 按统一绘制顺序在指定矩形内绘制壁纸底图与增强对比遮罩（预览与实际窗口共用）
      */
     static bool DrawWallpaperWithScrim(ImDrawList* drawList,
                                        const ImVec2& rectMin,
@@ -231,6 +237,35 @@ public:
                                        const core::WallpaperConfig& config,
                                        const UiThemePalette& palette,
                                        float rounding = 0.0f) noexcept;
+
+    /**
+     * @brief 在指定矩形绘制 M3 毛玻璃拟态表面（有壁纸时实时透射对应区域模糊壁纸，无壁纸时呈现柔和 Tonal 玻璃）
+     *
+     * @param drawList 目标 ImGui 绘制列表
+     * @param panelMin 玻璃面板左上角屏幕坐标
+     * @param panelMax 玻璃面板右下角屏幕坐标
+     * @param windowMin 宿主窗口左上角屏幕坐标（用于计算局部 UV 映射）
+     * @param windowMax 宿主窗口右下角屏幕坐标
+     * @param texView 当前窗口壁纸纹理视图
+     * @param config 当前窗口壁纸裁剪配置
+     * @param palette 当前 M3 主题调色板
+     * @param surfaceTint 玻璃表面叠加底色（含透明度）
+     * @param borderColor 外描边颜色
+     * @param rounding 圆角半径
+     * @param borderThickness 描边粗细
+     */
+    static void DrawGlassPanel(ImDrawList* drawList,
+                               const ImVec2& panelMin,
+                               const ImVec2& panelMax,
+                               const ImVec2& windowMin,
+                               const ImVec2& windowMax,
+                               const WallpaperTextureView& texView,
+                               const core::WallpaperConfig& config,
+                               const UiThemePalette& palette,
+                               const ImVec4& surfaceTint,
+                               const ImVec4& borderColor,
+                               float rounding,
+                               float borderThickness = 1.0f) noexcept;
 
 private:
     struct DecodeJob {
@@ -245,6 +280,7 @@ private:
         bool success = false;
         std::string statusText;
         modules::image::DecodedRgbaImage image;
+        modules::image::DecodedRgbaImage blurredImage;
     };
 
     struct SlotState {
@@ -254,6 +290,7 @@ private:
         bool failed = false;
         std::string statusText;
         ID3D11ShaderResourceView* srv = nullptr;
+        ID3D11ShaderResourceView* blurredSrv = nullptr;
         std::uint32_t width = 0;
         std::uint32_t height = 0;
     };

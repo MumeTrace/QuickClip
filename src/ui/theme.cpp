@@ -1,6 +1,6 @@
 /**
  * @file theme.cpp
- * @brief QuickClip 主题配色体系、窗口定位策略、壁纸裁剪计算与按需渲染调度实现
+ * @brief QuickClip Material Design 3 主题体系、玻璃拟态绘制、窗口定位、壁纸裁剪与按需渲染调度实现
  * @author MumeTrace
  * @date 2026-12-09
  */
@@ -18,9 +18,6 @@ namespace quickclip::ui {
 
 namespace {
 
-/**
- * @brief 从 UTF-8 字节切片读取下一个 Unicode 码点并推进索引
- */
 bool DecodeNextUtf8CodePoint(std::string_view text, std::size_t& pos, std::uint32_t& outCp) noexcept {
     if (pos >= text.size()) {
         return false;
@@ -58,17 +55,12 @@ bool DecodeNextUtf8CodePoint(std::string_view text, std::size_t& pos, std::uint3
             return true;
         }
     }
-    // 非法字节按单字节推进，防止死循环
     outCp = 0xFFFD;
     pos += 1U;
     return true;
 }
 
-/**
- * @brief 判断码点是否应依附于前一个基础字符构成同一字素簇（组合符、变体选择符、肤色修饰符、区域指示符等）
- */
 bool IsGraphemeExtender(std::uint32_t cp) noexcept {
-    // 组合附加符号（Combining Diacritical Marks / Extended / Supplement / Half Marks）
     if ((cp >= 0x0300U && cp <= 0x036FU) ||
         (cp >= 0x1AB0U && cp <= 0x1AFFU) ||
         (cp >= 0x1DC0U && cp <= 0x1DFFU) ||
@@ -76,22 +68,99 @@ bool IsGraphemeExtender(std::uint32_t cp) noexcept {
         (cp >= 0xFE20U && cp <= 0xFE2FU)) {
         return true;
     }
-    // 变体选择符（VS1~VS16 及补充变体选择符）
     if ((cp >= 0xFE00U && cp <= 0xFE0FU) || (cp >= 0xE0100U && cp <= 0xE01EFU)) {
         return true;
     }
-    // Emoji 肤色修饰符（Fitzpatrick）与标签字符
     if ((cp >= 0x1F3FBU && cp <= 0x1F3FFU) || (cp >= 0xE0020U && cp <= 0xE007FU)) {
         return true;
     }
-    // 键帽组合符号
     if (cp == 0x20E3U) {
         return true;
     }
     return false;
 }
 
+void MergeAnimationDeadline(std::uint64_t& inOutDeadline, std::uint64_t candidate) noexcept {
+    if (candidate == 0ULL) {
+        return;
+    }
+    if (inOutDeadline == 0ULL || candidate < inOutDeadline) {
+        inOutDeadline = candidate;
+    }
+}
+
 }  // namespace
+
+float EaseM3EmphasizedDecelerate(float t) noexcept {
+    const float clamped = std::clamp(t, 0.0f, 1.0f);
+    // 逼近 Material Design 3 Emphasized Decelerate（起步迅捷、落位柔和）
+    const float inv = 1.0f - clamped;
+    return 1.0f - inv * inv * inv * inv;
+}
+
+void TransitionAnimator::Start(std::uint64_t nowMs, std::uint64_t durationMs, float direction) noexcept {
+    active_ = (durationMs > 0ULL);
+    startMs_ = nowMs;
+    durationMs_ = std::max<std::uint64_t>(1ULL, durationMs);
+    direction_ = direction;
+}
+
+float TransitionAnimator::Evaluate(std::uint64_t nowMs, std::uint64_t& inOutNextDeadlineMs) noexcept {
+    if (!active_) {
+        return 1.0f;
+    }
+    if (nowMs <= startMs_) {
+        MergeAnimationDeadline(inOutNextDeadlineMs, nowMs + kAnimFrameIntervalMs);
+        return 0.0f;
+    }
+    const std::uint64_t elapsed = nowMs - startMs_;
+    if (elapsed >= durationMs_) {
+        active_ = false;
+        return 1.0f;
+    }
+    MergeAnimationDeadline(inOutNextDeadlineMs, nowMs + kAnimFrameIntervalMs);
+    const float linear = static_cast<float>(elapsed) / static_cast<float>(durationMs_);
+    return EaseM3EmphasizedDecelerate(linear);
+}
+
+void RippleState::Trigger(const ImVec2& screenPos,
+                          float radius,
+                          std::uint64_t nowMs,
+                          std::uint64_t duration) noexcept {
+    active = true;
+    originScreen = screenPos;
+    maxRadius = std::max(18.0f, radius);
+    startMs = nowMs;
+    durationMs = std::max<std::uint64_t>(60ULL, duration);
+}
+
+void RippleState::DrawAndAdvance(ImDrawList* drawList,
+                                 const ImVec2& clipMin,
+                                 const ImVec2& clipMax,
+                                 const ImVec4& rippleColor,
+                                 std::uint64_t nowMs,
+                                 std::uint64_t& inOutNextDeadlineMs) noexcept {
+    if (!active || drawList == nullptr) {
+        return;
+    }
+    const std::uint64_t elapsed = (nowMs > startMs) ? (nowMs - startMs) : 0ULL;
+    if (elapsed >= durationMs) {
+        active = false;
+        return;
+    }
+
+    const float t = static_cast<float>(elapsed) / static_cast<float>(durationMs);
+    const float eased = EaseM3EmphasizedDecelerate(t);
+    const float radius = maxRadius * (0.22f + 0.78f * eased);
+    ImVec4 col = rippleColor;
+    col.w *= (1.0f - t);
+
+    drawList->PushClipRect(clipMin, clipMax, true);
+    drawList->AddCircleFilled(originScreen, radius, ImGui::ColorConvertFloat4ToU32(col), 28);
+    drawList->PopClipRect();
+
+    MergeAnimationDeadline(inOutNextDeadlineMs, nowMs + TransitionAnimator::kAnimFrameIntervalMs);
+}
 
 bool DetectSystemDarkTheme() noexcept {
 #ifdef _WIN32
@@ -137,12 +206,11 @@ UiThemePalette ResolveThemePalette(core::ThemeMode mode,
     }
 
     if (highContrast) {
-        // 高对比度模式优先保障文字与边框清晰可辨识
         p.isDark = true;
         p.mainWindowBg = ImVec4(0.02f, 0.02f, 0.02f, 1.00f);
         p.listBg = ImVec4(0.05f, 0.05f, 0.05f, 1.00f);
         p.cardBg = ImVec4(0.08f, 0.08f, 0.08f, 1.00f);
-        p.cardSelectedBg = ImVec4(0.00f, 0.20f, 0.45f, 1.00f);
+        p.cardSelectedBg = ImVec4(0.00f, 0.22f, 0.48f, 1.00f);
         p.cardBorder = ImVec4(0.95f, 0.95f, 0.95f, 1.00f);
         p.brandBlue = ImVec4(0.35f, 0.80f, 1.00f, 1.00f);
         p.brandBlueHoverBg = ImVec4(0.12f, 0.25f, 0.42f, 1.00f);
@@ -172,96 +240,115 @@ UiThemePalette ResolveThemePalette(core::ThemeMode mode,
         p.iconColor = ImVec4(1.00f, 1.00f, 1.00f, 1.00f);
         p.iconHoverBg = ImVec4(0.22f, 0.22f, 0.22f, 1.00f);
         p.wallpaperScrimBase = ImVec4(0.00f, 0.00f, 0.00f, 1.00f);
+        p.glassSurfaceTint = ImVec4(0.05f, 0.05f, 0.05f, 0.92f);
+        p.glassRimHighlight = ImVec4(1.00f, 1.00f, 1.00f, 0.95f);
+        p.glassShadowColor = ImVec4(0.00f, 0.00f, 0.00f, 0.40f);
+        p.tooltipGlassBg = ImVec4(0.04f, 0.04f, 0.04f, 0.98f);
+        p.tooltipGlassBorder = ImVec4(1.00f, 0.92f, 0.00f, 1.00f);
+        p.tooltipKbdBg = ImVec4(0.18f, 0.18f, 0.18f, 1.00f);
+        p.tooltipKbdText = ImVec4(1.00f, 0.95f, 0.35f, 1.00f);
+        p.rippleColor = ImVec4(1.00f, 1.00f, 0.40f, 0.26f);
         p.toastBg = ImVec4(0.06f, 0.06f, 0.06f, 0.98f);
         p.toastBorder = ImVec4(1.00f, 0.92f, 0.00f, 1.00f);
         return p;
     }
 
     if (p.isDark) {
-        p.mainWindowBg = ImVec4(0.098f, 0.114f, 0.141f, 1.00f);       // #191D24
-        p.listBg = ImVec4(0.075f, 0.090f, 0.114f, 1.00f);             // #13171D
-        p.cardBg = ImVec4(0.129f, 0.153f, 0.188f, 1.00f);             // #212730
-        p.cardSelectedBg = ImVec4(0.145f, 0.220f, 0.345f, 1.00f);     // #253858
-        p.cardBorder = ImVec4(0.220f, 0.259f, 0.314f, 1.00f);         // #384250
-        p.brandBlue = ImVec4(0.329f, 0.565f, 1.000f, 1.00f);          // #5490FF
-        p.brandBlueHoverBg = ImVec4(0.165f, 0.227f, 0.337f, 1.00f);
-        p.textPrimary = ImVec4(0.918f, 0.937f, 0.961f, 1.00f);        // #EAEFF5
-        p.textMuted = ImVec4(0.616f, 0.675f, 0.745f, 1.00f);          // #9DACBE
-        p.pinBadgeBg = ImVec4(0.106f, 0.278f, 0.255f, 1.00f);         // #1B4741
-        p.pinBadgeText = ImVec4(0.569f, 0.918f, 0.859f, 1.00f);       // #91EADB
-        p.dangerText = ImVec4(0.961f, 0.486f, 0.506f, 1.00f);         // #F57C81
-        p.dangerBg = ImVec4(0.278f, 0.125f, 0.141f, 1.00f);
-        p.warningText = ImVec4(0.980f, 0.745f, 0.314f, 1.00f);        // #FABE50
-        p.activeDotColor = ImVec4(0.220f, 0.800f, 0.640f, 1.00f);
-        p.focusOutline = ImVec4(0.329f, 0.565f, 1.000f, 1.00f);
-        p.unfocusedOutline = ImVec4(0.240f, 0.275f, 0.330f, 1.00f);
+        // Material Design 3 Dark Tonal Surfaces + Frosted Glass
+        p.mainWindowBg = ImVec4(0.067f, 0.082f, 0.114f, 1.00f);       // #11151D
+        p.listBg = ImVec4(0.094f, 0.114f, 0.157f, 1.00f);             // #181D28
+        p.cardBg = ImVec4(0.125f, 0.153f, 0.208f, 1.00f);             // #202735
+        p.cardSelectedBg = ImVec4(0.145f, 0.239f, 0.420f, 1.00f);     // #253D6B M3 Primary Container
+        p.cardBorder = ImVec4(0.243f, 0.290f, 0.376f, 0.72f);         // #3E4A60
+        p.brandBlue = ImVec4(0.561f, 0.706f, 1.000f, 1.00f);          // #8FB4FF M3 Dark Primary
+        p.brandBlueHoverBg = ImVec4(0.184f, 0.247f, 0.369f, 0.90f);
+        p.textPrimary = ImVec4(0.910f, 0.933f, 0.976f, 1.00f);        // #E8EEF9
+        p.textMuted = ImVec4(0.667f, 0.722f, 0.808f, 1.00f);          // #AAB8CE
+        p.pinBadgeBg = ImVec4(0.110f, 0.298f, 0.275f, 1.00f);         // #1C4C46
+        p.pinBadgeText = ImVec4(0.616f, 0.929f, 0.875f, 1.00f);       // #9DEDDF
+        p.dangerText = ImVec4(1.000f, 0.561f, 0.588f, 1.00f);         // #FF8F96
+        p.dangerBg = ImVec4(0.329f, 0.133f, 0.157f, 0.90f);
+        p.warningText = ImVec4(1.000f, 0.773f, 0.365f, 1.00f);
+        p.activeDotColor = ImVec4(0.298f, 0.859f, 0.698f, 1.00f);
+        p.focusOutline = ImVec4(0.561f, 0.706f, 1.000f, 0.72f);
+        p.unfocusedOutline = ImVec4(0.280f, 0.330f, 0.420f, 0.55f);
 
-        p.settingsPageBg = ImVec4(0.086f, 0.106f, 0.133f, 1.00f);     // #161B22
-        p.settingsCardBg = ImVec4(0.125f, 0.153f, 0.188f, 1.00f);     // #202730
-        p.settingsCardBorder = ImVec4(0.220f, 0.267f, 0.318f, 1.00f);
-        p.settingsInputBorder = ImVec4(0.310f, 0.373f, 0.435f, 1.00f);
-        p.settingsNavActiveBg = ImVec4(0.110f, 0.286f, 0.263f, 1.00f);
-        p.settingsNavActiveText = ImVec4(0.620f, 0.933f, 0.882f, 1.00f);
-        p.settingsPrimaryBtnBg = ImVec4(0.114f, 0.486f, 0.439f, 1.00f);
-        p.settingsPrimaryBtnHover = ImVec4(0.145f, 0.565f, 0.510f, 1.00f);
-        p.settingsPrimaryBtnActive = ImVec4(0.090f, 0.400f, 0.360f, 1.00f);
-        p.settingsOutputAccent = ImVec4(0.510f, 0.890f, 0.827f, 1.00f);
+        p.settingsPageBg = ImVec4(0.067f, 0.086f, 0.118f, 1.00f);     // #11161E
+        p.settingsCardBg = ImVec4(0.122f, 0.153f, 0.204f, 1.00f);     // #1F2734
+        p.settingsCardBorder = ImVec4(0.247f, 0.298f, 0.380f, 0.72f);
+        p.settingsInputBorder = ImVec4(0.345f, 0.412f, 0.506f, 0.85f);
+        p.settingsNavActiveBg = ImVec4(0.145f, 0.251f, 0.431f, 0.92f);
+        p.settingsNavActiveText = ImVec4(0.847f, 0.906f, 1.000f, 1.00f);
+        p.settingsPrimaryBtnBg = ImVec4(0.259f, 0.482f, 0.941f, 1.00f);
+        p.settingsPrimaryBtnHover = ImVec4(0.345f, 0.561f, 0.980f, 1.00f);
+        p.settingsPrimaryBtnActive = ImVec4(0.200f, 0.400f, 0.850f, 1.00f);
+        p.settingsOutputAccent = ImVec4(0.569f, 0.910f, 0.851f, 1.00f);
 
-        p.onAccentText = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);
-        p.iconColor = ImVec4(0.863f, 0.894f, 0.933f, 1.00f);
-        p.iconHoverBg = ImVec4(0.200f, 0.240f, 0.300f, 1.00f);
-        p.wallpaperScrimBase = ImVec4(0.075f, 0.090f, 0.114f, 1.00f);
-        p.toastBg = ImVec4(0.145f, 0.180f, 0.224f, 0.96f);
-        p.toastBorder = ImVec4(0.329f, 0.565f, 1.000f, 0.90f);
+        p.onAccentText = ImVec4(0.043f, 0.082f, 0.165f, 1.00f);
+        p.iconColor = ImVec4(0.875f, 0.910f, 0.969f, 1.00f);
+        p.iconHoverBg = ImVec4(0.212f, 0.263f, 0.353f, 0.85f);
+        p.wallpaperScrimBase = ImVec4(0.055f, 0.071f, 0.102f, 1.00f);
+        p.glassSurfaceTint = ImVec4(0.114f, 0.141f, 0.192f, 0.72f);
+        p.glassRimHighlight = ImVec4(0.820f, 0.886f, 1.000f, 0.26f);
+        p.glassShadowColor = ImVec4(0.000f, 0.000f, 0.000f, 0.28f);
+        p.tooltipGlassBg = ImVec4(0.102f, 0.129f, 0.180f, 0.92f);
+        p.tooltipGlassBorder = ImVec4(0.561f, 0.706f, 1.000f, 0.42f);
+        p.tooltipKbdBg = ImVec4(0.200f, 0.255f, 0.353f, 0.95f);
+        p.tooltipKbdText = ImVec4(0.847f, 0.914f, 1.000f, 1.00f);
+        p.rippleColor = ImVec4(0.561f, 0.706f, 1.000f, 0.28f);
+        p.toastBg = ImVec4(0.129f, 0.169f, 0.231f, 0.92f);
+        p.toastBorder = ImVec4(0.561f, 0.706f, 1.000f, 0.65f);
         return p;
     }
 
-    // 默认浅色主题（蓝绿高亮体系）
-    p.mainWindowBg = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);           // #FFFFFF
-    p.listBg = ImVec4(0.969f, 0.976f, 0.988f, 1.00f);                 // #F7F9FC
-    p.cardBg = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);                 // #FFFFFF
-    p.cardSelectedBg = ImVec4(0.933f, 0.961f, 1.000f, 1.00f);         // #EEF5FF
-    p.cardBorder = ImVec4(0.875f, 0.902f, 0.933f, 1.00f);             // #DFE6EE
-    p.brandBlue = ImVec4(0.149f, 0.435f, 1.000f, 1.00f);              // #266FFF
-    p.brandBlueHoverBg = ImVec4(0.925f, 0.957f, 1.000f, 1.00f);
-    p.textPrimary = ImVec4(0.118f, 0.184f, 0.251f, 1.00f);            // #1E2F40
-    p.textMuted = ImVec4(0.420f, 0.478f, 0.541f, 1.00f);              // #6B7A8A
-    p.pinBadgeBg = ImVec4(0.839f, 0.929f, 0.914f, 1.00f);             // #D6EDE9
-    p.pinBadgeText = ImVec4(0.027f, 0.345f, 0.306f, 1.00f);           // #07584E
-    p.dangerText = ImVec4(0.569f, 0.184f, 0.208f, 1.00f);             // #912F35
-    p.dangerBg = ImVec4(0.992f, 0.925f, 0.925f, 1.00f);
-    p.warningText = ImVec4(0.750f, 0.350f, 0.050f, 1.00f);
-    p.activeDotColor = ImVec4(0.078f, 0.396f, 0.357f, 1.00f);
-    p.focusOutline = ImVec4(0.149f, 0.435f, 1.000f, 0.85f);
-    p.unfocusedOutline = ImVec4(0.800f, 0.840f, 0.880f, 1.00f);
+    // Material Design 3 Light Tonal Surfaces + Frosted Glass
+    p.mainWindowBg = ImVec4(0.961f, 0.973f, 0.996f, 1.00f);           // #F5F8FE M3 Surface
+    p.listBg = ImVec4(0.925f, 0.945f, 0.984f, 1.00f);                 // #ECF1FB Surface Container Low
+    p.cardBg = ImVec4(0.992f, 0.996f, 1.000f, 1.00f);                 // #FDFEFF Surface Container Lowest
+    p.cardSelectedBg = ImVec4(0.863f, 0.910f, 1.000f, 1.00f);         // #DCE8FF Primary Container
+    p.cardBorder = ImVec4(0.808f, 0.851f, 0.918f, 0.85f);             // #CED9EA Outline Variant
+    p.brandBlue = ImVec4(0.184f, 0.388f, 0.922f, 1.00f);              // #2F63EB M3 Primary
+    p.brandBlueHoverBg = ImVec4(0.902f, 0.937f, 1.000f, 0.92f);
+    p.textPrimary = ImVec4(0.098f, 0.133f, 0.204f, 1.00f);            // #192234 M3 On Surface
+    p.textMuted = ImVec4(0.365f, 0.424f, 0.514f, 1.00f);              // #5D6C83 On Surface Variant
+    p.pinBadgeBg = ImVec4(0.816f, 0.933f, 0.910f, 1.00f);             // #D0EEE8 Secondary Container
+    p.pinBadgeText = ImVec4(0.031f, 0.345f, 0.302f, 1.00f);           // #08584D On Secondary Container
+    p.dangerText = ImVec4(0.722f, 0.173f, 0.216f, 1.00f);             // #B82C37 M3 Error
+    p.dangerBg = ImVec4(1.000f, 0.914f, 0.922f, 0.94f);               // #FFE9EB Error Container
+    p.warningText = ImVec4(0.749f, 0.369f, 0.047f, 1.00f);
+    p.activeDotColor = ImVec4(0.067f, 0.467f, 0.400f, 1.00f);
+    p.focusOutline = ImVec4(0.184f, 0.388f, 0.922f, 0.62f);
+    p.unfocusedOutline = ImVec4(0.760f, 0.810f, 0.880f, 0.70f);
 
-    p.settingsPageBg = ImVec4(0.957f, 0.969f, 0.980f, 1.00f);         // #F4F7FA
-    p.settingsCardBg = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);         // #FFFFFF
-    p.settingsCardBorder = ImVec4(0.863f, 0.894f, 0.906f, 1.00f);     // #DCE4E7
-    p.settingsInputBorder = ImVec4(0.667f, 0.737f, 0.769f, 1.00f);    // #AABCC4
-    p.settingsNavActiveBg = ImVec4(0.839f, 0.929f, 0.914f, 1.00f);    // #D6EDE9
-    p.settingsNavActiveText = ImVec4(0.027f, 0.345f, 0.306f, 1.00f);  // #07584E
-    p.settingsPrimaryBtnBg = ImVec4(0.078f, 0.396f, 0.357f, 1.00f);   // #14655B
-    p.settingsPrimaryBtnHover = ImVec4(0.059f, 0.329f, 0.298f, 1.00f);
-    p.settingsPrimaryBtnActive = ImVec4(0.043f, 0.267f, 0.239f, 1.00f);
-    p.settingsOutputAccent = ImVec4(0.094f, 0.369f, 0.333f, 1.00f);   // #185E55
+    p.settingsPageBg = ImVec4(0.949f, 0.965f, 0.992f, 1.00f);         // #F2F6FD
+    p.settingsCardBg = ImVec4(0.992f, 0.996f, 1.000f, 1.00f);         // #FDFEFF
+    p.settingsCardBorder = ImVec4(0.816f, 0.859f, 0.922f, 0.82f);
+    p.settingsInputBorder = ImVec4(0.678f, 0.745f, 0.835f, 0.90f);
+    p.settingsNavActiveBg = ImVec4(0.843f, 0.898f, 1.000f, 0.95f);    // #D7E5FF M3 Nav Pill
+    p.settingsNavActiveText = ImVec4(0.082f, 0.227f, 0.620f, 1.00f);  // #153A9E
+    p.settingsPrimaryBtnBg = ImVec4(0.184f, 0.388f, 0.922f, 1.00f);   // #2F63EB
+    p.settingsPrimaryBtnHover = ImVec4(0.141f, 0.329f, 0.847f, 1.00f);
+    p.settingsPrimaryBtnActive = ImVec4(0.106f, 0.275f, 0.753f, 1.00f);
+    p.settingsOutputAccent = ImVec4(0.067f, 0.420f, 0.365f, 1.00f);
 
     p.onAccentText = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);
-    p.iconColor = ImVec4(0.090f, 0.110f, 0.140f, 1.00f);
-    p.iconHoverBg = ImVec4(0.933f, 0.953f, 0.980f, 1.00f);
-    p.wallpaperScrimBase = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);
-    p.toastBg = ImVec4(0.980f, 0.992f, 1.000f, 0.96f);
-    p.toastBorder = ImVec4(0.149f, 0.435f, 1.000f, 0.65f);
+    p.iconColor = ImVec4(0.165f, 0.216f, 0.306f, 1.00f);
+    p.iconHoverBg = ImVec4(0.886f, 0.925f, 0.992f, 0.90f);
+    p.wallpaperScrimBase = ImVec4(0.969f, 0.980f, 1.000f, 1.00f);
+    p.glassSurfaceTint = ImVec4(0.988f, 0.992f, 1.000f, 0.72f);
+    p.glassRimHighlight = ImVec4(1.000f, 1.000f, 1.000f, 0.78f);
+    p.glassShadowColor = ImVec4(0.082f, 0.145f, 0.290f, 0.10f);
+    p.tooltipGlassBg = ImVec4(0.122f, 0.157f, 0.227f, 0.92f);         // M3 Inverse Surface Tooltip
+    p.tooltipGlassBorder = ImVec4(1.000f, 1.000f, 1.000f, 0.22f);
+    p.tooltipKbdBg = ImVec4(1.000f, 1.000f, 1.000f, 0.16f);
+    p.tooltipKbdText = ImVec4(0.945f, 0.969f, 1.000f, 1.00f);
+    p.rippleColor = ImVec4(0.184f, 0.388f, 0.922f, 0.22f);
+    p.toastBg = ImVec4(0.984f, 0.992f, 1.000f, 0.94f);
+    p.toastBorder = ImVec4(0.184f, 0.388f, 0.922f, 0.55f);
     return p;
 }
 
 void ApplyThemeToImGuiStyle(const UiThemePalette& palette, float dpiScale) noexcept {
-    if (palette.isDark) {
-        ImGui::StyleColorsDark();
-    } else {
-        ImGui::StyleColorsLight();
-    }
-
     ImGuiStyle freshStyle;
     if (palette.isDark) {
         ImGui::StyleColorsDark(&freshStyle);
@@ -269,23 +356,25 @@ void ApplyThemeToImGuiStyle(const UiThemePalette& palette, float dpiScale) noexc
         ImGui::StyleColorsLight(&freshStyle);
     }
 
+    // Material Design 3 柔和间距与大圆角几何（Tooltip 与弹窗自动继承 10px 圆角）
     freshStyle.WindowPadding = ImVec2(10.0f, 10.0f);
-    freshStyle.FramePadding = ImVec2(10.0f, 6.0f);
+    freshStyle.FramePadding = ImVec2(12.0f, 7.0f);
     freshStyle.CellPadding = ImVec2(6.0f, 4.0f);
     freshStyle.ItemSpacing = ImVec2(8.0f, 8.0f);
     freshStyle.ItemInnerSpacing = ImVec2(6.0f, 4.0f);
-    freshStyle.ScrollbarSize = 7.0f;
-    freshStyle.WindowBorderSize = 0.0f;
+    freshStyle.ScrollbarSize = 6.0f;
+    freshStyle.WindowBorderSize = 1.0f;
     freshStyle.ChildBorderSize = 1.0f;
     freshStyle.PopupBorderSize = 1.0f;
     freshStyle.FrameBorderSize = 1.0f;
 
-    freshStyle.WindowRounding = 0.0f;
-    freshStyle.ChildRounding = 8.0f;
-    freshStyle.FrameRounding = 6.0f;
-    freshStyle.PopupRounding = 10.0f;
-    freshStyle.ScrollbarRounding = 4.0f;
-    freshStyle.GrabRounding = 4.0f;
+    freshStyle.WindowRounding = 10.0f;
+    freshStyle.ChildRounding = 12.0f;
+    freshStyle.FrameRounding = 10.0f;
+    freshStyle.PopupRounding = 12.0f;
+    freshStyle.ScrollbarRounding = 99.0f;
+    freshStyle.GrabRounding = 99.0f;
+    freshStyle.GrabMinSize = 14.0f;
 
     const float clampedScale = std::clamp(dpiScale, 1.0f, 3.0f);
     if (clampedScale > 1.001f) {
@@ -309,19 +398,69 @@ void ApplyThemeToImGuiStyle(const UiThemePalette& palette, float dpiScale) noexc
     colors[ImGuiCol_HeaderHovered] = palette.brandBlueHoverBg;
     colors[ImGuiCol_HeaderActive] = palette.cardSelectedBg;
     colors[ImGuiCol_CheckMark] = palette.settingsPrimaryBtnBg;
-    colors[ImGuiCol_SliderGrab] = palette.settingsPrimaryBtnBg;
+    colors[ImGuiCol_SliderGrab] = palette.brandBlue;
     colors[ImGuiCol_SliderGrabActive] = palette.settingsPrimaryBtnHover;
     colors[ImGuiCol_ScrollbarBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_ScrollbarGrab] = palette.isDark ? ImVec4(0.32f, 0.36f, 0.42f, 1.00f)
-                                                    : ImVec4(0.82f, 0.85f, 0.88f, 1.00f);
-    colors[ImGuiCol_ScrollbarGrabHovered] = palette.isDark ? ImVec4(0.45f, 0.50f, 0.58f, 1.00f)
-                                                           : ImVec4(0.68f, 0.72f, 0.77f, 1.00f);
+    colors[ImGuiCol_ScrollbarGrab] = palette.isDark ? ImVec4(0.36f, 0.42f, 0.52f, 0.65f)
+                                                    : ImVec4(0.68f, 0.74f, 0.84f, 0.70f);
+    colors[ImGuiCol_ScrollbarGrabHovered] = palette.isDark ? ImVec4(0.50f, 0.58f, 0.72f, 0.85f)
+                                                           : ImVec4(0.50f, 0.58f, 0.72f, 0.85f);
     colors[ImGuiCol_ScrollbarGrabActive] = palette.brandBlue;
     colors[ImGuiCol_Separator] = palette.settingsCardBorder;
-    colors[ImGuiCol_ModalWindowDimBg] = palette.isDark ? ImVec4(0.02f, 0.03f, 0.05f, 0.62f)
-                                                       : ImVec4(0.063f, 0.161f, 0.216f, 0.40f);
+    colors[ImGuiCol_ModalWindowDimBg] = palette.isDark ? ImVec4(0.02f, 0.03f, 0.06f, 0.58f)
+                                                       : ImVec4(0.075f, 0.125f, 0.220f, 0.34f);
 
     ImGui::GetStyle() = freshStyle;
+}
+
+void DrawGlassTooltip(const UiThemePalette& palette,
+                      float dpiScale,
+                      const char* label,
+                      const char* shortcutHint) {
+    if (label == nullptr || label[0] == '\0') {
+        return;
+    }
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * dpiScale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * dpiScale, 6.0f * dpiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, palette.tooltipGlassBg);
+    ImGui::PushStyleColor(ImGuiCol_Border, palette.tooltipGlassBorder);
+
+    if (ImGui::BeginTooltip()) {
+        const ImVec2 winPos = ImGui::GetWindowPos();
+        const ImVec2 winSize = ImGui::GetWindowSize();
+        // 顶部柔和玻璃高光细线，提升悬浮立体质感
+        ImGui::GetWindowDrawList()->AddLine(
+            ImVec2(winPos.x + 8.0f * dpiScale, winPos.y + 1.0f),
+            ImVec2(winPos.x + winSize.x - 8.0f * dpiScale, winPos.y + 1.0f),
+            ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.28f)),
+            1.0f);
+
+        const ImVec4 textColor = palette.isHighContrast ? palette.textPrimary : ImVec4(0.96f, 0.98f, 1.00f, 1.00f);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(textColor, "%s", label);
+
+        if (shortcutHint != nullptr && shortcutHint[0] != '\0') {
+            ImGui::SameLine(0.0f, 7.0f * dpiScale);
+            const ImVec2 keySz = ImGui::CalcTextSize(shortcutHint);
+            const ImVec2 pad(6.0f * dpiScale, 1.5f * dpiScale);
+            const ImVec2 pillPos = ImGui::GetCursorScreenPos();
+            const ImVec2 pillMax(pillPos.x + keySz.x + pad.x * 2.0f, pillPos.y + keySz.y + pad.y * 2.0f);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(pillPos, pillMax, ImGui::ColorConvertFloat4ToU32(palette.tooltipKbdBg), 6.0f * dpiScale);
+            dl->AddRect(pillPos, pillMax, ImGui::ColorConvertFloat4ToU32(palette.tooltipGlassBorder), 6.0f * dpiScale);
+            dl->AddText(ImVec2(pillPos.x + pad.x, pillPos.y + pad.y),
+                        ImGui::ColorConvertFloat4ToU32(palette.tooltipKbdText),
+                        shortcutHint);
+            ImGui::Dummy(ImVec2(pillMax.x - pillPos.x, pillMax.y - pillPos.y));
+        }
+
+        ImGui::EndTooltip();
+    }
+
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
 }
 
 PopupWindowPoint ComputePopupWindowPosition(core::WindowPositionMode mode,
@@ -346,7 +485,6 @@ PopupWindowPoint ComputePopupWindowPosition(core::WindowPositionMode mode,
         x = workLeft + (workW - effW) / 2;
         y = workTop + (workH - effH) / 2;
     } else {
-        // 优先放在光标右下方；超出工作区边界时先翻转到光标左/上方，再夹紧
         x = cursorX + cursorOffsetPx;
         y = cursorY + cursorOffsetPx;
 
@@ -402,7 +540,6 @@ CoverCropUv ComputeCoverCropUv(std::uint32_t imageWidth,
     float u0 = cx - visW * 0.5f;
     float v0 = cy - visH * 0.5f;
 
-    // 限制在 [0, 1] 图片边界内，防止露白边
     u0 = std::clamp(u0, 0.0f, 1.0f - visW);
     v0 = std::clamp(v0, 0.0f, 1.0f - visH);
 
@@ -435,7 +572,6 @@ std::string TruncateUtf8GraphemeSafe(std::string_view utf8Text,
             break;
         }
 
-        // 处理换行与最大行数限制
         if (cp == '\n') {
             if (lineCount >= maxLines) {
                 truncated = true;
@@ -452,7 +588,6 @@ std::string TruncateUtf8GraphemeSafe(std::string_view utf8Text,
             continue;
         }
 
-        // ZWJ（U+200D）及其后紧跟的码点合并进当前字素簇
         if (cp == 0x200DU) {
             prevWasZwj = true;
             inRegionalPair = false;
@@ -469,7 +604,6 @@ std::string TruncateUtf8GraphemeSafe(std::string_view utf8Text,
         } else if (IsGraphemeExtender(cp)) {
             joinsCurrentCluster = true;
         } else if (isRegionalIndicator && inRegionalPair) {
-            // 两个区域指示符组成一面国旗 Emoji，作为一个字素簇
             joinsCurrentCluster = true;
             inRegionalPair = false;
         } else {

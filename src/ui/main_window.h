@@ -103,6 +103,11 @@ public:
     void OnWindowShown() noexcept;
 
     /**
+     * @brief 启动界面切换进场动画（direction: -1 从设置返回右滑入，0 唤出轻淡入）
+     */
+    void PlayEnterTransition(float direction = 0.0f) noexcept;
+
+    /**
      * @brief 设置底部状态栏热键提示信息
      *
      * @param activeHotkey 当前生效热键文本
@@ -157,14 +162,23 @@ public:
 
 private:
     std::optional<core::ClipKind> CurrentKindFilter() const noexcept;
-    bool DrawSettingsGearButton(const UiThemePalette& palette, float dpiScale);
-    bool DrawCloseWindowButton(const UiThemePalette& palette, float dpiScale);
-    void DrawCategoryTabs(const UiThemePalette& palette, float dpiScale, bool hasWallpaper);
+    bool DrawSettingsGearButton(const UiThemePalette& palette, float dpiScale, std::uint64_t nowMs);
+    bool DrawCloseWindowButton(const UiThemePalette& palette, float dpiScale, std::uint64_t nowMs);
+    void DrawCategoryTabs(const UiThemePalette& palette,
+                          float dpiScale,
+                          const ImVec2& winMin,
+                          const ImVec2& winMax,
+                          const WallpaperTextureView& wpView,
+                          std::uint64_t nowMs,
+                          std::uint64_t& nextDeadlineMs);
     void DrawHistoryCard(std::size_t index,
                          const core::ClipSummary& item,
                          const UiThemePalette& palette,
                          float dpiScale,
-                         bool hasWallpaper);
+                         const ImVec2& winMin,
+                         const ImVec2& winMax,
+                         const WallpaperTextureView& wpView,
+                         std::uint64_t nowMs);
     void OpenDetailPreview(std::int64_t clipId);
     void DrawDetailPreviewPopup(const UiThemePalette& palette, float dpiScale);
     void RefreshData();
@@ -202,6 +216,12 @@ private:
     std::string statusBanner_;
     bool statusBannerWarning_ = false;
     std::uint64_t statusBannerExpireMs_ = 0;
+
+    /** M3 视图进场动画、分类滑动指示器与点击轻涟漪状态 */
+    TransitionAnimator enterTransition_;
+    TransitionAnimator tabIndicatorTransition_;
+    int prevTabIndex_ = 0;
+    RippleState ripple_;
 };
 
 }  // namespace quickclip::ui

@@ -220,6 +220,10 @@ void WallpaperManager::ClearSlotTexture(std::size_t idx) noexcept {
         slots_[idx].srv->Release();
         slots_[idx].srv = nullptr;
     }
+    if (slots_[idx].blurredSrv != nullptr) {
+        slots_[idx].blurredSrv->Release();
+        slots_[idx].blurredSrv = nullptr;
+    }
     slots_[idx].ready = false;
     slots_[idx].width = 0;
     slots_[idx].height = 0;
@@ -341,9 +345,10 @@ bool WallpaperManager::ApplyWallpaper(WallpaperTarget target,
         slots_[idx].statusText.clear();
         const std::uint64_t gen = ++slots_[idx].generation;
 
+        auto blurred = GenerateFrostedBlurImage(*decodedOpt);
         {
             std::lock_guard<std::mutex> lock(uploadMutex_);
-            uploadQueue_.push_back(DecodedUpload{targetSlot, gen, true, {}, *decodedOpt});
+            uploadQueue_.push_back(DecodedUpload{targetSlot, gen, true, {}, *decodedOpt, std::move(blurred)});
         }
         if (onReady_) {
             onReady_();
@@ -406,6 +411,7 @@ void WallpaperManager::PumpUploads(ID3D11Device* device) {
         }
 
         slots_[idx].srv = srv;
+        slots_[idx].blurredSrv = CreateSrvFromRgba(device, item.blurredImage);
         slots_[idx].width = item.image.width;
         slots_[idx].height = item.image.height;
         slots_[idx].ready = true;
@@ -440,6 +446,7 @@ WallpaperTextureView WallpaperManager::GetTextureView(WallpaperSlot slot) const 
     view.failed = slots_[idx].failed;
     view.statusText = slots_[idx].statusText;
     view.srv = slots_[idx].srv;
+    view.blurredSrv = slots_[idx].blurredSrv;
     view.width = slots_[idx].width;
     view.height = slots_[idx].height;
     return view;
@@ -598,6 +605,103 @@ bool WallpaperManager::BrowseLocalImageFile(HWND owner, std::filesystem::path& o
     return false;
 }
 
+modules::image::DecodedRgbaImage WallpaperManager::GenerateFrostedBlurImage(
+    const modules::image::DecodedRgbaImage& source,
+    std::uint32_t maxBlurEdge,
+    int radius) {
+    if (source.width == 0U || source.height == 0U || source.rgba.empty()) {
+        return {};
+    }
+
+    modules::image::DecodedRgbaImage downsampled =
+        modules::image::ImageCodec::ResizeThumbnail(source, std::max<std::uint32_t>(16U, maxBlurEdge),
+                                                    std::max<std::uint32_t>(16U, maxBlurEdge));
+    if (downsampled.width == 0U || downsampled.height == 0U || downsampled.rgba.empty()) {
+        return {};
+    }
+
+    const int w = static_cast<int>(downsampled.width);
+    const int h = static_cast<int>(downsampled.height);
+    const int r = std::clamp(radius, 1, std::max(1, std::min(w, h) / 2));
+    const int kernelLen = r * 2 + 1;
+
+    std::vector<std::uint8_t> cur = downsampled.rgba;
+    std::vector<std::uint8_t> tmp(cur.size(), 255U);
+
+    // 3 次可分离水平 + 垂直盒式模糊，近似高斯磨砂毛玻璃效果
+    for (int pass = 0; pass < 3; ++pass) {
+        // 水平方向滑动窗口
+        for (int y = 0; y < h; ++y) {
+            std::uint32_t sumR = 0;
+            std::uint32_t sumG = 0;
+            std::uint32_t sumB = 0;
+            const std::size_t rowOff = static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
+
+            for (int k = -r; k <= r; ++k) {
+                const int sx = std::clamp(k, 0, w - 1);
+                const std::size_t off = rowOff + static_cast<std::size_t>(sx) * 4U;
+                sumR += cur[off + 0];
+                sumG += cur[off + 1];
+                sumB += cur[off + 2];
+            }
+
+            for (int x = 0; x < w; ++x) {
+                const std::size_t dstOff = rowOff + static_cast<std::size_t>(x) * 4U;
+                tmp[dstOff + 0] = static_cast<std::uint8_t>(sumR / static_cast<std::uint32_t>(kernelLen));
+                tmp[dstOff + 1] = static_cast<std::uint8_t>(sumG / static_cast<std::uint32_t>(kernelLen));
+                tmp[dstOff + 2] = static_cast<std::uint8_t>(sumB / static_cast<std::uint32_t>(kernelLen));
+                tmp[dstOff + 3] = 255U;
+
+                const int outX = std::clamp(x - r, 0, w - 1);
+                const int inX = std::clamp(x + r + 1, 0, w - 1);
+                const std::size_t outOff = rowOff + static_cast<std::size_t>(outX) * 4U;
+                const std::size_t inOff = rowOff + static_cast<std::size_t>(inX) * 4U;
+                sumR = sumR - cur[outOff + 0] + cur[inOff + 0];
+                sumG = sumG - cur[outOff + 1] + cur[inOff + 1];
+                sumB = sumB - cur[outOff + 2] + cur[inOff + 2];
+            }
+        }
+
+        // 垂直方向滑动窗口
+        for (int x = 0; x < w; ++x) {
+            std::uint32_t sumR = 0;
+            std::uint32_t sumG = 0;
+            std::uint32_t sumB = 0;
+
+            for (int k = -r; k <= r; ++k) {
+                const int sy = std::clamp(k, 0, h - 1);
+                const std::size_t off = (static_cast<std::size_t>(sy) * static_cast<std::size_t>(w) +
+                                         static_cast<std::size_t>(x)) * 4U;
+                sumR += tmp[off + 0];
+                sumG += tmp[off + 1];
+                sumB += tmp[off + 2];
+            }
+
+            for (int y = 0; y < h; ++y) {
+                const std::size_t dstOff = (static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+                                            static_cast<std::size_t>(x)) * 4U;
+                cur[dstOff + 0] = static_cast<std::uint8_t>(sumR / static_cast<std::uint32_t>(kernelLen));
+                cur[dstOff + 1] = static_cast<std::uint8_t>(sumG / static_cast<std::uint32_t>(kernelLen));
+                cur[dstOff + 2] = static_cast<std::uint8_t>(sumB / static_cast<std::uint32_t>(kernelLen));
+                cur[dstOff + 3] = 255U;
+
+                const int outY = std::clamp(y - r, 0, h - 1);
+                const int inY = std::clamp(y + r + 1, 0, h - 1);
+                const std::size_t outOff = (static_cast<std::size_t>(outY) * static_cast<std::size_t>(w) +
+                                            static_cast<std::size_t>(x)) * 4U;
+                const std::size_t inOff = (static_cast<std::size_t>(inY) * static_cast<std::size_t>(w) +
+                                           static_cast<std::size_t>(x)) * 4U;
+                sumR = sumR - tmp[outOff + 0] + tmp[inOff + 0];
+                sumG = sumG - tmp[outOff + 1] + tmp[inOff + 1];
+                sumB = sumB - tmp[outOff + 2] + tmp[inOff + 2];
+            }
+        }
+    }
+
+    downsampled.rgba = std::move(cur);
+    return downsampled;
+}
+
 bool WallpaperManager::DrawWallpaperWithScrim(ImDrawList* drawList,
                                               const ImVec2& rectMin,
                                               const ImVec2& rectMax,
@@ -657,6 +761,71 @@ bool WallpaperManager::DrawWallpaperWithScrim(ImDrawList* drawList,
     return true;
 }
 
+void WallpaperManager::DrawGlassPanel(ImDrawList* drawList,
+                                      const ImVec2& panelMin,
+                                      const ImVec2& panelMax,
+                                      const ImVec2& windowMin,
+                                      const ImVec2& windowMax,
+                                      const WallpaperTextureView& texView,
+                                      const core::WallpaperConfig& config,
+                                      const UiThemePalette& palette,
+                                      const ImVec4& surfaceTint,
+                                      const ImVec4& borderColor,
+                                      float rounding,
+                                      float borderThickness) noexcept {
+    if (drawList == nullptr || panelMax.x <= panelMin.x + 1.0f || panelMax.y <= panelMin.y + 1.0f) {
+        return;
+    }
+
+    // 1. 轻微玻璃投影层次（高对比度模式不加模糊投影）
+    if (!palette.isHighContrast) {
+        drawList->AddRectFilled(
+            ImVec2(panelMin.x, panelMin.y + 1.5f),
+            ImVec2(panelMax.x, panelMax.y + 2.5f),
+            ImGui::ColorConvertFloat4ToU32(palette.glassShadowColor),
+            rounding);
+    }
+
+    // 2. 若当前窗口启用壁纸且模糊纹理已就绪，将面板覆盖的局部壁纸模糊区域透射到玻璃内部
+    const float winW = windowMax.x - windowMin.x;
+    const float winH = windowMax.y - windowMin.y;
+    if (!palette.isHighContrast && texView.ready && texView.blurredSrv != nullptr &&
+        texView.width > 0U && texView.height > 0U && winW > 1.0f && winH > 1.0f) {
+        const CoverCropUv fullUv = ComputeCoverCropUv(
+            texView.width, texView.height, winW, winH, config.centerX, config.centerY, config.zoom);
+
+        const float rx0 = std::clamp((panelMin.x - windowMin.x) / winW, 0.0f, 1.0f);
+        const float ry0 = std::clamp((panelMin.y - windowMin.y) / winH, 0.0f, 1.0f);
+        const float rx1 = std::clamp((panelMax.x - windowMin.x) / winW, 0.0f, 1.0f);
+        const float ry1 = std::clamp((panelMax.y - windowMin.y) / winH, 0.0f, 1.0f);
+
+        const ImVec2 uv0(fullUv.u0 + (fullUv.u1 - fullUv.u0) * rx0, fullUv.v0 + (fullUv.v1 - fullUv.v0) * ry0);
+        const ImVec2 uv1(fullUv.u0 + (fullUv.u1 - fullUv.u0) * rx1, fullUv.v0 + (fullUv.v1 - fullUv.v0) * ry1);
+
+        drawList->AddImageRounded(
+            reinterpret_cast<ImTextureID>(texView.blurredSrv),
+            panelMin,
+            panelMax,
+            uv0,
+            uv1,
+            IM_COL32(255, 255, 255, 255),
+            rounding);
+    }
+
+    // 3. 叠加 M3 磨砂玻璃着色层
+    drawList->AddRectFilled(panelMin, panelMax, ImGui::ColorConvertFloat4ToU32(surfaceTint), rounding);
+
+    // 4. 顶部玻璃折射高光微线 + 外边框
+    if (!palette.isHighContrast && (panelMax.x - panelMin.x) > rounding * 2.0f + 4.0f) {
+        drawList->AddLine(
+            ImVec2(panelMin.x + rounding, panelMin.y + 1.0f),
+            ImVec2(panelMax.x - rounding, panelMin.y + 1.0f),
+            ImGui::ColorConvertFloat4ToU32(palette.glassRimHighlight),
+            1.0f);
+    }
+    drawList->AddRect(panelMin, panelMax, ImGui::ColorConvertFloat4ToU32(borderColor), rounding, 0, borderThickness);
+}
+
 void WallpaperManager::WorkerLoop() {
     while (true) {
         DecodeJob job;
@@ -679,6 +848,7 @@ void WallpaperManager::WorkerLoop() {
             DecodeLocalImageFile(job.filePath, maxImageBytes_, maxImagePixels_, kMaxTextureEdge, err);
         if (decodedOpt.has_value()) {
             upload.success = true;
+            upload.blurredImage = GenerateFrostedBlurImage(*decodedOpt);
             upload.image = std::move(*decodedOpt);
         } else {
             upload.success = false;

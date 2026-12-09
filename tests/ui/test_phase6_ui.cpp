@@ -373,6 +373,58 @@ QC_TEST(MainWindowSearchInsertSelectionStabilityAndHideReshow) {
     QC_ASSERT_EQ(r1.clipId, mainWin.SelectedClipId());
 }
 
+/**
+ * @brief 验证 M3 缓动过渡动画期限收敛（播完即归零零空闲重绘）与毛玻璃模糊图像生成
+ */
+QC_TEST(M3TransitionAnimatorAndFrostedBlurGeneration) {
+    // 1. M3 Emphasized Decelerate 曲线单调且边界为 [0, 1]
+    QC_ASSERT_TRUE(std::fabs(EaseM3EmphasizedDecelerate(0.0f) - 0.0f) < 1e-6f);
+    QC_ASSERT_TRUE(std::fabs(EaseM3EmphasizedDecelerate(1.0f) - 1.0f) < 1e-6f);
+    const float mid = EaseM3EmphasizedDecelerate(0.5f);
+    QC_ASSERT_TRUE(mid > 0.7f && mid < 1.0f);
+
+    // 2. 过渡动画期间请求 16ms 刷新期限，播完后立即失活且不再写入期限
+    TransitionAnimator anim;
+    anim.Start(1000ULL, 200ULL, 1.0f);
+    QC_ASSERT_TRUE(anim.IsActive());
+
+    std::uint64_t deadline = 0ULL;
+    const float p1 = anim.Evaluate(1050ULL, deadline);
+    QC_ASSERT_TRUE(p1 > 0.0f && p1 < 1.0f);
+    QC_ASSERT_EQ(1066ULL, deadline);
+
+    std::uint64_t doneDeadline = 0ULL;
+    const float pDone = anim.Evaluate(1200ULL, doneDeadline);
+    QC_ASSERT_TRUE(std::fabs(pDone - 1.0f) < 1e-6f);
+    QC_ASSERT_FALSE(anim.IsActive());
+    QC_ASSERT_EQ(0ULL, doneDeadline);
+
+    // 3. 毛玻璃模糊纹理生成：保持不透明与有效像素，且将高对比棋盘格平滑模糊
+    DecodedRgbaImage checkerboard;
+    checkerboard.width = 64U;
+    checkerboard.height = 32U;
+    checkerboard.rgba.resize(64U * 32U * 4U, 255U);
+    for (std::uint32_t y = 0; y < checkerboard.height; ++y) {
+        for (std::uint32_t x = 0; x < checkerboard.width; ++x) {
+            const std::size_t off = (static_cast<std::size_t>(y) * checkerboard.width + x) * 4U;
+            const std::uint8_t v = (((x / 4U) + (y / 4U)) % 2U == 0U) ? 240U : 20U;
+            checkerboard.rgba[off + 0] = v;
+            checkerboard.rgba[off + 1] = v;
+            checkerboard.rgba[off + 2] = v;
+            checkerboard.rgba[off + 3] = 255U;
+        }
+    }
+
+    const auto blurred = WallpaperManager::GenerateFrostedBlurImage(checkerboard, 64U, 5);
+    QC_ASSERT_EQ(64U, blurred.width);
+    QC_ASSERT_EQ(32U, blurred.height);
+    QC_ASSERT_EQ(checkerboard.rgba.size(), blurred.rgba.size());
+    // 中心像素在 3-pass 模糊后应趋近中间灰度，而非原始 20 或 240
+    const std::size_t centerOff = (16U * 64U + 32U) * 4U;
+    QC_ASSERT_TRUE(blurred.rgba[centerOff + 0] > 70U && blurred.rgba[centerOff + 0] < 190U);
+    QC_ASSERT_EQ(255U, static_cast<unsigned>(blurred.rgba[centerOff + 3]));
+}
+
 }  // namespace
 
 int main() {

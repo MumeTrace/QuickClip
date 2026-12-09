@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(QuickClip
-    VERSION 1.5.1
+    VERSION 1.5.2
     DESCRIPTION "Lightweight Windows Clipboard History Manager"
     LANGUAGES C CXX
 )

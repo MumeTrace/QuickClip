@@ -335,17 +335,23 @@ void Application::Shutdown() noexcept {
 }
 
 void Application::ShowClipboardView() {
+    const bool fromSettings = showingSettings_ && window_.IsVisible();
     showingSettings_ = false;
     window_.SetTitle(L"QuickClip 剪贴板历史");
     window_.SetWindowSize(kClipboardWindowLogicalWidth, kClipboardWindowLogicalHeight);
     window_.ShowAndFocus();
+    if (mainWindow_) {
+        mainWindow_->PlayEnterTransition(fromSettings ? -1.0f : 0.0f);
+    }
 }
 
 void Application::ShowSettingsView() {
+    const bool fromClipboard = !showingSettings_ && window_.IsVisible();
     showingSettings_ = true;
     if (settingsWindow_) {
         settingsWindow_->OpenDefaultTab();
         settingsWindow_->SyncFromConfig(config_, hotkeyManager_.ActiveHotkey(), lastHotkeyNotice_);
+        settingsWindow_->PlayEnterTransition(fromClipboard ? 1.0f : 0.0f);
     }
     window_.SetTitle(L"QuickClip - 设置中心");
     window_.SetWindowSize(kSettingsWindowLogicalWidth, kSettingsWindowLogicalHeight);
