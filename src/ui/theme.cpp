@@ -464,30 +464,44 @@ void DrawGlassTooltip(const UiThemePalette& palette,
     if (ImGui::BeginTooltip()) {
         const ImVec2 winPos = ImGui::GetWindowPos();
         const ImVec2 winSize = ImGui::GetWindowSize();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
         // 顶部柔和玻璃高光细线，提升悬浮立体质感
-        ImGui::GetWindowDrawList()->AddLine(
+        dl->AddLine(
             ImVec2(winPos.x + 8.0f * dpiScale, winPos.y + 1.0f),
             ImVec2(winPos.x + winSize.x - 8.0f * dpiScale, winPos.y + 1.0f),
             ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 0.28f)),
             1.0f);
 
         const ImVec4 textColor = palette.isHighContrast ? palette.textPrimary : ImVec4(0.96f, 0.98f, 1.00f, 1.00f);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(textColor, "%s", label);
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const ImVec2 labelSz = ImGui::CalcTextSize(label);
+        const bool hasShortcut = (shortcutHint != nullptr && shortcutHint[0] != '\0');
 
-        if (shortcutHint != nullptr && shortcutHint[0] != '\0') {
-            ImGui::SameLine(0.0f, 7.0f * dpiScale);
+        if (!hasShortcut) {
+            dl->AddText(origin, ImGui::ColorConvertFloat4ToU32(textColor), label);
+            ImGui::Dummy(labelSz);
+        } else {
+            const float gap = 8.0f * dpiScale;
             const ImVec2 keySz = ImGui::CalcTextSize(shortcutHint);
-            const ImVec2 pad(6.0f * dpiScale, 1.5f * dpiScale);
-            const ImVec2 pillPos = ImGui::GetCursorScreenPos();
-            const ImVec2 pillMax(pillPos.x + keySz.x + pad.x * 2.0f, pillPos.y + keySz.y + pad.y * 2.0f);
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->AddRectFilled(pillPos, pillMax, ImGui::ColorConvertFloat4ToU32(palette.tooltipKbdBg), 6.0f * dpiScale);
-            dl->AddRect(pillPos, pillMax, ImGui::ColorConvertFloat4ToU32(palette.tooltipGlassBorder), 6.0f * dpiScale);
-            dl->AddText(ImVec2(pillPos.x + pad.x, pillPos.y + pad.y),
+            const ImVec2 pad(7.0f * dpiScale, 2.5f * dpiScale);
+            const float pillW = keySz.x + pad.x * 2.0f;
+            const float pillH = keySz.y + pad.y * 2.0f;
+            const float rowH = std::max(labelSz.y, pillH);
+
+            // 左右文字与胶囊按同一行高垂直居中对齐，保证文字基线齐平且上下留白对称
+            const float labelY = std::floor(origin.y + (rowH - labelSz.y) * 0.5f);
+            dl->AddText(ImVec2(origin.x, labelY), ImGui::ColorConvertFloat4ToU32(textColor), label);
+
+            const ImVec2 pillMin(origin.x + labelSz.x + gap, std::floor(origin.y + (rowH - pillH) * 0.5f));
+            const ImVec2 pillMax(pillMin.x + pillW, pillMin.y + pillH);
+            dl->AddRectFilled(pillMin, pillMax, ImGui::ColorConvertFloat4ToU32(palette.tooltipKbdBg), 6.0f * dpiScale);
+            dl->AddRect(pillMin, pillMax, ImGui::ColorConvertFloat4ToU32(palette.tooltipGlassBorder), 6.0f * dpiScale);
+            const float keyY = std::floor(pillMin.y + (pillH - keySz.y) * 0.5f);
+            dl->AddText(ImVec2(pillMin.x + pad.x, keyY),
                         ImGui::ColorConvertFloat4ToU32(palette.tooltipKbdText),
                         shortcutHint);
-            ImGui::Dummy(ImVec2(pillMax.x - pillPos.x, pillMax.y - pillPos.y));
+
+            ImGui::Dummy(ImVec2(labelSz.x + gap + pillW, rowH));
         }
 
         ImGui::EndTooltip();
