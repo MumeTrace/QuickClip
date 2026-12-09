@@ -47,6 +47,25 @@ void DrawBadgePill(const char* text, const ImVec4& bgColor, const ImVec4& textCo
     ImGui::Dummy(pillSize);
 }
 
+/**
+ * @brief 在指定矩形内居中绘制单行状态文字（裁剪防止越界）
+ */
+void DrawCenteredTextInRect(ImDrawList* dl,
+                            const ImVec2& rectMin,
+                            const ImVec2& rectMax,
+                            const ImVec4& color,
+                            const char* text) {
+    if (dl == nullptr || text == nullptr) {
+        return;
+    }
+    const ImVec2 txtSz = ImGui::CalcTextSize(text);
+    const float x = rectMin.x + std::max(2.0f, ((rectMax.x - rectMin.x) - txtSz.x) * 0.5f);
+    const float y = rectMin.y + std::max(1.0f, ((rectMax.y - rectMin.y) - txtSz.y) * 0.5f);
+    dl->PushClipRect(rectMin, rectMax, true);
+    dl->AddText(ImVec2(x, y), ImGui::ColorConvertFloat4ToU32(color), text);
+    dl->PopClipRect();
+}
+
 const char* KindBadgeLabel(const core::ClipSummary& item) noexcept {
     switch (item.kind) {
         case core::ClipKind::Image:
@@ -94,7 +113,7 @@ void MainWindow::OnWindowShown() noexcept {
 }
 
 void MainWindow::PlayEnterTransition(float direction) noexcept {
-    const std::uint64_t duration = (std::fabs(direction) > 0.1f) ? 220ULL : 150ULL;
+    const std::uint64_t duration = (std::fabs(direction) > 0.1f) ? 210ULL : 150ULL;
     enterTransition_.Start(static_cast<std::uint64_t>(GetTickCount64()), duration, direction);
 }
 
@@ -270,12 +289,11 @@ void MainWindow::DrawCategoryTabs(const UiThemePalette& palette,
     WallpaperManager::DrawGlassPanel(
         dl, trackMin, trackMax, winMin, winMax, wpView, wallpaperConfig_, palette, trackTint, palette.cardBorder, pillRadius, 1.0f);
 
-    const float innerWidth = std::max(100.0f, availWidth - innerPad * 2.0f);
+    const float innerWidth = std::max(80.0f, availWidth - innerPad * 2.0f);
     const float segW = innerWidth / 4.0f;
     const float segH = trackHeight - innerPad * 2.0f;
     const int curIdx = static_cast<int>(activeTab_);
 
-    // 计算 M3 滑动胶囊指示器实时位置（180ms Emphasized Decelerate）
     const float animT = tabIndicatorTransition_.Evaluate(nowMs, nextDeadlineMs);
     const float visualIdx = static_cast<float>(prevTabIndex_) +
                             (static_cast<float>(curIdx) - static_cast<float>(prevTabIndex_)) * animT;
@@ -306,12 +324,7 @@ void MainWindow::DrawCategoryTabs(const UiThemePalette& palette,
             dl->AddRectFilled(segMin, segMax, ImGui::ColorConvertFloat4ToU32(palette.brandBlueHoverBg), indicatorRadius);
         }
 
-        const ImVec2 txtSz = ImGui::CalcTextSize(kLabels[i]);
-        const ImVec2 txtPos(segMin.x + (segW - txtSz.x) * 0.5f, segMin.y + (segH - txtSz.y) * 0.5f);
-        dl->AddText(
-            txtPos,
-            ImGui::ColorConvertFloat4ToU32(isSelected ? palette.onAccentText : palette.textPrimary),
-            kLabels[i]);
+        DrawCenteredTextInRect(dl, segMin, segMax, isSelected ? palette.onAccentText : palette.textPrimary, kLabels[i]);
 
         if (clicked) {
             ripple_.Trigger(ImGui::GetMousePos(), segW * 0.85f, nowMs, 220ULL);
@@ -325,7 +338,7 @@ void MainWindow::DrawCategoryTabs(const UiThemePalette& palette,
         }
     }
 
-    ImGui::SetCursorScreenPos(ImVec2(trackMin.x, trackMax.y + 4.0f * dpiScale));
+    ImGui::SetCursorScreenPos(ImVec2(trackMin.x, trackMax.y + 6.0f * dpiScale));
 }
 
 void MainWindow::OpenDetailPreview(std::int64_t clipId) {
@@ -344,7 +357,10 @@ void MainWindow::DrawDetailPreviewPopup(const UiThemePalette& palette, float dpi
     }
 
     detailModalOpen_ = false;
-    ImGui::SetNextWindowSize(ImVec2(328.0f * dpiScale, 348.0f * dpiScale), ImGuiCond_Appearing);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float modalW = std::min(332.0f * dpiScale, std::max(260.0f * dpiScale, vp->WorkSize.x - 24.0f * dpiScale));
+    const float modalH = std::min(360.0f * dpiScale, std::max(240.0f * dpiScale, vp->WorkSize.y - 40.0f * dpiScale));
+    ImGui::SetNextWindowSize(ImVec2(modalW, modalH), ImGuiCond_Appearing);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.0f * dpiScale);
     if (ImGui::BeginPopupModal("条目详情预览", nullptr, ImGuiWindowFlags_NoCollapse)) {
         detailModalOpen_ = true;
@@ -352,17 +368,19 @@ void MainWindow::DrawDetailPreviewPopup(const UiThemePalette& palette, float dpi
             ImGui::TextColored(palette.textMuted, "无可用预览内容");
         } else {
             const auto& item = *detailPreviewItem_;
-            ImGui::TextColored(palette.textMuted, "体积：%s · %s",
+            ImGui::PushStyleColor(ImGuiCol_Text, palette.textMuted);
+            ImGui::TextWrapped("体积：%s · %s",
                                FormatByteSize(item.bytes).c_str(),
                                item.pinned ? "已置顶" : "普通条目");
+            ImGui::PopStyleColor();
             ImGui::Separator();
 
             const float footerH = 42.0f * dpiScale;
-            ImGui::BeginChild("##detail_scroll", ImVec2(0.0f, -footerH), true);
+            ImGui::BeginChild("##detail_scroll", ImVec2(0.0f, -footerH),
+                              ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::PushTextWrapPos(0.0f);
             if (item.kind == core::ClipKind::Text) {
-                ImGui::PushTextWrapPos(0.0f);
                 ImGui::TextUnformatted(item.body.c_str(), item.body.c_str() + item.body.size());
-                ImGui::PopTextWrapPos();
             } else if (item.kind == core::ClipKind::Image) {
                 if (!item.assets.empty()) {
                     const auto& asset = item.assets.front();
@@ -372,15 +390,37 @@ void MainWindow::DrawDetailPreviewPopup(const UiThemePalette& palette, float dpi
                         const auto view = thumbnailCache_->GetOrRequest(item.id, asset.relpath, asset.format);
                         if (view.state == ThumbnailState::Ready && view.srv != nullptr && view.width > 0 && view.height > 0) {
                             const ImVec2 avail = ImGui::GetContentRegionAvail();
-                            const float scale = std::min(avail.x / static_cast<float>(view.width),
-                                                         std::max(120.0f * dpiScale, avail.y) / static_cast<float>(view.height));
-                            const float drawW = static_cast<float>(view.width) * std::min(scale, 2.0f);
-                            const float drawH = static_cast<float>(view.height) * std::min(scale, 2.0f);
-                            ImGui::Image(reinterpret_cast<ImTextureID>(view.srv), ImVec2(drawW, drawH));
+                            const float boxW = std::max(64.0f, avail.x - 4.0f);
+                            const float boxH = std::max(64.0f, avail.y - 4.0f);
+                            const float scale = std::min(boxW / static_cast<float>(view.width),
+                                                         boxH / static_cast<float>(view.height));
+                            const float clampedScale = std::min(scale, 2.0f);
+                            const float drawW = static_cast<float>(view.width) * clampedScale;
+                            const float drawH = static_cast<float>(view.height) * clampedScale;
+                            if (boxW > drawW) {
+                                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (boxW - drawW) * 0.5f);
+                            }
+                            const ImVec2 imgPos = ImGui::GetCursorScreenPos();
+                            const ImVec2 imgMax(imgPos.x + drawW, imgPos.y + drawH);
+                            ImGui::GetWindowDrawList()->AddImageRounded(
+                                reinterpret_cast<ImTextureID>(view.srv),
+                                imgPos,
+                                imgMax,
+                                ImVec2(0, 0),
+                                ImVec2(1, 1),
+                                IM_COL32(255, 255, 255, 255),
+                                6.0f * dpiScale);
+                            ImGui::GetWindowDrawList()->AddRect(
+                                imgPos, imgMax, ImGui::ColorConvertFloat4ToU32(palette.cardBorder), 6.0f * dpiScale);
+                            ImGui::Dummy(ImVec2(drawW, drawH));
                         } else if (view.state == ThumbnailState::Missing) {
-                            ImGui::TextColored(palette.dangerText, "原图缓存文件已缺失");
+                            ImGui::PushStyleColor(ImGuiCol_Text, palette.dangerText);
+                            ImGui::TextWrapped("原图缓存文件已缺失");
+                            ImGui::PopStyleColor();
                         } else {
-                            ImGui::TextColored(palette.textMuted, "正在加载预览...");
+                            ImGui::PushStyleColor(ImGuiCol_Text, palette.textMuted);
+                            ImGui::TextWrapped("正在加载预览...");
+                            ImGui::PopStyleColor();
                         }
                     }
                 }
@@ -396,6 +436,7 @@ void MainWindow::DrawDetailPreviewPopup(const UiThemePalette& palette, float dpi
                     ImGui::TextUnformatted(line.c_str());
                 }
             }
+            ImGui::PopTextWrapPos();
             ImGui::EndChild();
 
             ImGui::Spacing();
@@ -436,10 +477,11 @@ void MainWindow::DrawHistoryCard(std::size_t index,
     const bool isExpanded = (item.kind == core::ClipKind::File && expandedFileMembers_.contains(item.id));
     const bool hasWallpaper = wpView.ready && wpView.srv != nullptr;
 
-    float cardHeight = 80.0f * dpiScale;
+    // 图片卡片留足缩略图与上下内边距空间，避免预览框顶边
+    float cardHeight = (item.kind == core::ClipKind::Image) ? (96.0f * dpiScale) : (86.0f * dpiScale);
     if (isExpanded) {
         const std::size_t memberRows = std::min<std::size_t>(expandedFileMembers_[item.id].size(), 8U);
-        cardHeight += (10.0f + static_cast<float>(memberRows) * 20.0f) * dpiScale;
+        cardHeight += (12.0f + static_cast<float>(memberRows) * 20.0f) * dpiScale;
     }
 
     if (isSelected && scrollToSelected_) {
@@ -447,14 +489,16 @@ void MainWindow::DrawHistoryCard(std::size_t index,
         scrollToSelected_ = false;
     }
 
-    // 使用透明子窗口承载 M3 玻璃绘制表面
+    // 显式启用 AlwaysUseWindowPadding，确保透明玻璃卡片保持均匀的内边距
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.0f * dpiScale);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(11.0f * dpiScale, 8.0f * dpiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * dpiScale, 9.0f * dpiScale));
 
-    ImGui::BeginChild("##card", ImVec2(0.0f, cardHeight), false,
+    ImGui::BeginChild("##card",
+                      ImVec2(0.0f, cardHeight),
+                      ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
     const ImVec2 cardMin = ImGui::GetWindowPos();
@@ -495,7 +539,26 @@ void MainWindow::DrawHistoryCard(std::size_t index,
             2.0f * dpiScale);
     }
 
-    // 卡片第一行：M3 胶囊徽章 + 体积 + 快捷操作
+    // 卡片第一行：先计算右侧操作按钮总宽，避免左侧徽章与体积挤占按钮或超出右边框
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5.0f * dpiScale, 1.5f * dpiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * dpiScale);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+
+    const bool showExpandBtn = (item.kind == core::ClipKind::File && item.assetCount > 1U);
+    const char* expandLabel = isExpanded ? "收起" : "展开";
+    const char* pinLabel = item.pinned ? "取消" : "置顶";
+    const float btnPadW = 10.0f * dpiScale;
+    const float btnGap = 3.0f * dpiScale;
+    const float expandW = showExpandBtn ? (ImGui::CalcTextSize(expandLabel).x + btnPadW + btnGap) : 0.0f;
+    const float detailW = ImGui::CalcTextSize("详").x + btnPadW;
+    const float pinW = ImGui::CalcTextSize(pinLabel).x + btnPadW;
+    const float copyW = ImGui::CalcTextSize("复制").x + btnPadW;
+    const float delW = ImGui::CalcTextSize("删").x + btnPadW;
+    const float actionsWidth = expandW + detailW + pinW + copyW + delW + btnGap * 3.0f;
+    const float contentRightLocal = ImGui::GetWindowContentRegionMax().x;
+    const float actionsStartLocal = std::max(ImGui::GetCursorPosX(), contentRightLocal - actionsWidth);
+
+    // 左侧标签与体积（空间充足时显示体积，紧凑时不挤占操作按钮）
     DrawBadgePill(KindBadgeLabel(item), palette.brandBlueHoverBg, palette.brandBlue, dpiScale);
 
     if (item.pinned) {
@@ -507,32 +570,16 @@ void MainWindow::DrawHistoryCard(std::size_t index,
         DrawBadgePill("失效", palette.dangerBg, palette.dangerText, dpiScale);
     }
 
-    ImGui::SameLine(0.0f, 6.0f * dpiScale);
     const std::string sizeText = FormatByteSize(item.bytes);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(palette.textMuted, "%s", sizeText.c_str());
-
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f * dpiScale, 1.5f * dpiScale));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * dpiScale);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-
-    const bool showExpandBtn = (item.kind == core::ClipKind::File && item.assetCount > 1U);
-    const char* expandLabel = isExpanded ? "收起" : "展开";
-    const char* pinLabel = item.pinned ? "取消" : "置顶";
-    const float padExtra = 13.0f * dpiScale;
-    const float expandW = showExpandBtn ? (ImGui::CalcTextSize(expandLabel).x + padExtra + 4.0f * dpiScale) : 0.0f;
-    const float detailW = ImGui::CalcTextSize("详").x + padExtra;
-    const float pinW = ImGui::CalcTextSize(pinLabel).x + padExtra;
-    const float copyW = ImGui::CalcTextSize("复制").x + padExtra;
-    const float delW = ImGui::CalcTextSize("删").x + padExtra;
-    const float actionsWidth = expandW + detailW + pinW + copyW + delW + 12.0f * dpiScale;
-    const float rightStart = ImGui::GetWindowContentRegionMax().x - actionsWidth;
-    if (rightStart > ImGui::GetCursorPosX() + 4.0f * dpiScale) {
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(rightStart);
-    } else {
-        ImGui::SameLine(0.0f, 4.0f * dpiScale);
+    const float sizeW = ImGui::CalcTextSize(sizeText.c_str()).x;
+    ImGui::SameLine(0.0f, 6.0f * dpiScale);
+    if (ImGui::GetCursorPosX() + sizeW + 4.0f * dpiScale <= actionsStartLocal) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(palette.textMuted, "%s", sizeText.c_str());
     }
+
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(actionsStartLocal);
 
     bool actionButtonClicked = false;
     bool actionButtonHovered = false;
@@ -554,7 +601,7 @@ void MainWindow::DrawHistoryCard(std::size_t index,
             }
         }
         actionButtonHovered = actionButtonHovered || ImGui::IsItemHovered();
-        ImGui::SameLine(0.0f, 3.0f * dpiScale);
+        ImGui::SameLine(0.0f, btnGap);
     }
 
     if (ImGui::SmallButton("详")) {
@@ -566,7 +613,7 @@ void MainWindow::DrawHistoryCard(std::size_t index,
         actionButtonHovered = true;
         DrawGlassTooltip(palette, dpiScale, "查看完整详情");
     }
-    ImGui::SameLine(0.0f, 3.0f * dpiScale);
+    ImGui::SameLine(0.0f, btnGap);
 
     if (ImGui::SmallButton(pinLabel)) {
         actionButtonClicked = true;
@@ -575,7 +622,7 @@ void MainWindow::DrawHistoryCard(std::size_t index,
         }
     }
     actionButtonHovered = actionButtonHovered || ImGui::IsItemHovered();
-    ImGui::SameLine(0.0f, 3.0f * dpiScale);
+    ImGui::SameLine(0.0f, btnGap);
 
     if (ImGui::SmallButton("复制")) {
         actionButtonClicked = true;
@@ -583,7 +630,7 @@ void MainWindow::DrawHistoryCard(std::size_t index,
         CommitSelection(item.id, false);
     }
     actionButtonHovered = actionButtonHovered || ImGui::IsItemHovered();
-    ImGui::SameLine(0.0f, 3.0f * dpiScale);
+    ImGui::SameLine(0.0f, btnGap);
 
     ImGui::PushStyleColor(ImGuiCol_Text, palette.dangerText);
     if (ImGui::SmallButton("删")) {
@@ -594,17 +641,21 @@ void MainWindow::DrawHistoryCard(std::size_t index,
     ImGui::PopStyleColor(5);
     ImGui::PopStyleVar(3);
 
-    // 正文 / 图片缩略图 / 文件摘要区
-    ImGui::Spacing();
+    // 正文 / 图片缩略图 / 文件摘要区（窗口局部换行 + 内容裁剪矩形，不超出卡片四边）
+    ImGui::Dummy(ImVec2(0.0f, 3.0f * dpiScale));
     const ImVec2 bodyStart = ImGui::GetCursorScreenPos();
     const ImVec2 bodyAvail = ImGui::GetContentRegionAvail();
-    const bool bodyVisible =
-        ImGui::IsRectVisible(bodyStart, ImVec2(bodyStart.x + bodyAvail.x, bodyStart.y + bodyAvail.y));
+    const ImVec2 bodyMax(bodyStart.x + std::max(1.0f, bodyAvail.x), bodyStart.y + std::max(1.0f, bodyAvail.y));
+    const bool bodyVisible = ImGui::IsRectVisible(bodyStart, bodyMax);
+
+    cardDl->PushClipRect(bodyStart, bodyMax, true);
+    ImGui::PushTextWrapPos(0.0f);
 
     if (item.kind == core::ClipKind::Image) {
-        const float thumbBoxW = 72.0f * dpiScale;
-        const float thumbBoxH = 38.0f * dpiScale;
-        const ImVec2 thumbMax(bodyStart.x + thumbBoxW, bodyStart.y + thumbBoxH);
+        const float thumbBoxH = std::clamp(bodyAvail.y - 2.0f * dpiScale, 32.0f * dpiScale, 48.0f * dpiScale);
+        const float thumbBoxW = std::clamp(thumbBoxH * 1.55f, 56.0f * dpiScale, std::max(56.0f * dpiScale, bodyAvail.x * 0.34f));
+        const ImVec2 thumbMin = bodyStart;
+        const ImVec2 thumbMax(thumbMin.x + thumbBoxW, thumbMin.y + thumbBoxH);
 
         ThumbnailView thumbView;
         if (item.assetMissing) {
@@ -615,55 +666,59 @@ void MainWindow::DrawHistoryCard(std::size_t index,
 
         if (thumbView.state == ThumbnailState::Ready && thumbView.srv != nullptr &&
             thumbView.width > 0 && thumbView.height > 0) {
-            cardDl->AddRectFilled(bodyStart, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.listBg), 6.0f * dpiScale);
-            const float scale = std::min(thumbBoxW / static_cast<float>(thumbView.width),
-                                         thumbBoxH / static_cast<float>(thumbView.height));
+            cardDl->AddRectFilled(thumbMin, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.listBg), 7.0f * dpiScale);
+            const float padImg = 2.0f * dpiScale;
+            const float innerW = std::max(1.0f, thumbBoxW - padImg * 2.0f);
+            const float innerH = std::max(1.0f, thumbBoxH - padImg * 2.0f);
+            const float scale = std::min(innerW / static_cast<float>(thumbView.width),
+                                         innerH / static_cast<float>(thumbView.height));
             const float drawW = static_cast<float>(thumbView.width) * scale;
             const float drawH = static_cast<float>(thumbView.height) * scale;
-            const ImVec2 imgMin(bodyStart.x + (thumbBoxW - drawW) * 0.5f, bodyStart.y + (thumbBoxH - drawH) * 0.5f);
+            const ImVec2 imgMin(thumbMin.x + (thumbBoxW - drawW) * 0.5f, thumbMin.y + (thumbBoxH - drawH) * 0.5f);
             const ImVec2 imgMax(imgMin.x + drawW, imgMin.y + drawH);
+            cardDl->PushClipRect(thumbMin, thumbMax, true);
             cardDl->AddImageRounded(reinterpret_cast<ImTextureID>(thumbView.srv), imgMin, imgMax, ImVec2(0, 0), ImVec2(1, 1),
-                                    IM_COL32(255, 255, 255, 255), 4.0f * dpiScale);
-            cardDl->AddRect(bodyStart, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.cardBorder), 6.0f * dpiScale);
+                                    IM_COL32(255, 255, 255, 255), 5.0f * dpiScale);
+            cardDl->PopClipRect();
+            cardDl->AddRect(thumbMin, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.cardBorder), 7.0f * dpiScale);
         } else if (thumbView.state == ThumbnailState::Missing) {
-            cardDl->AddRectFilled(bodyStart, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.dangerBg), 6.0f * dpiScale);
-            cardDl->AddRect(bodyStart, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.dangerText), 6.0f * dpiScale);
-            ImGui::SetCursorScreenPos(ImVec2(bodyStart.x + 10.0f * dpiScale, bodyStart.y + 10.0f * dpiScale));
-            ImGui::TextColored(palette.dangerText, "已失效");
+            cardDl->AddRectFilled(thumbMin, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.dangerBg), 7.0f * dpiScale);
+            cardDl->AddRect(thumbMin, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.dangerText), 7.0f * dpiScale);
+            DrawCenteredTextInRect(cardDl, thumbMin, thumbMax, palette.dangerText, "已失效");
         } else {
-            cardDl->AddRectFilled(bodyStart, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.listBg), 6.0f * dpiScale);
-            cardDl->AddRect(bodyStart, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.cardBorder), 6.0f * dpiScale);
-            ImGui::SetCursorScreenPos(ImVec2(bodyStart.x + 10.0f * dpiScale, bodyStart.y + 10.0f * dpiScale));
-            ImGui::TextColored(palette.textMuted, "加载中");
+            cardDl->AddRectFilled(thumbMin, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.listBg), 7.0f * dpiScale);
+            cardDl->AddRect(thumbMin, thumbMax, ImGui::ColorConvertFloat4ToU32(palette.cardBorder), 7.0f * dpiScale);
+            DrawCenteredTextInRect(cardDl, thumbMin, thumbMax, palette.textMuted, "加载中");
         }
 
-        const float textX = bodyStart.x + thumbBoxW + 8.0f * dpiScale;
-        ImGui::SetCursorScreenPos(ImVec2(textX, bodyStart.y + 2.0f * dpiScale));
-        ImGui::PushTextWrapPos(bodyStart.x + bodyAvail.x);
+        const float textX = thumbMax.x + 10.0f * dpiScale;
+        ImGui::SetCursorScreenPos(ImVec2(textX, thumbMin.y + 2.0f * dpiScale));
         if (thumbView.state == ThumbnailState::Missing) {
-            ImGui::TextColored(palette.dangerText, "原图缓存已失效（可删除）");
+            ImGui::PushStyleColor(ImGuiCol_Text, palette.dangerText);
+            ImGui::TextWrapped("原图缓存已失效（可删除）");
+            ImGui::PopStyleColor();
         } else {
+            const std::string title = TruncateUtf8GraphemeSafe(item.previewText, 48U, 2U);
             ImGui::PushStyleColor(ImGuiCol_Text, palette.textPrimary);
-            ImGui::TextUnformatted(item.previewText.c_str());
+            ImGui::TextUnformatted(title.c_str());
             ImGui::PopStyleColor();
         }
-        ImGui::PopTextWrapPos();
     } else if (item.kind == core::ClipKind::File) {
-        ImGui::PushTextWrapPos(bodyStart.x + bodyAvail.x);
         if (item.assetMissing) {
-            ImGui::TextColored(palette.dangerText, "文件缓存已失效（不可回填，可删除）");
+            ImGui::PushStyleColor(ImGuiCol_Text, palette.dangerText);
+            ImGui::TextWrapped("文件缓存已失效（不可回填，可删除）");
+            ImGui::PopStyleColor();
         } else {
-            const std::string display = TruncateUtf8GraphemeSafe(item.previewText, 72U, 2U);
+            const std::string display = TruncateUtf8GraphemeSafe(item.previewText, 64U, 2U);
             ImGui::PushStyleColor(ImGuiCol_Text, palette.textPrimary);
             ImGui::TextUnformatted(display.c_str());
             ImGui::PopStyleColor();
         }
-        ImGui::PopTextWrapPos();
 
         if (isExpanded) {
             const auto expIt = expandedFileMembers_.find(item.id);
             if (expIt != expandedFileMembers_.end()) {
-                ImGui::SetCursorScreenPos(ImVec2(bodyStart.x, bodyStart.y + 38.0f * dpiScale));
+                ImGui::SetCursorScreenPos(ImVec2(bodyStart.x, bodyStart.y + 40.0f * dpiScale));
                 ImGui::Separator();
                 std::size_t shown = 0;
                 for (const auto& member : expIt->second) {
@@ -672,20 +727,23 @@ void MainWindow::DrawHistoryCard(std::size_t index,
                     }
                     const std::string line =
                         std::string(member.format == "archive" ? "[压缩包] " : "[文件] ") +
-                        member.displayName + " (" + FormatByteSize(member.bytes) + ")";
-                    ImGui::TextColored(palette.textMuted, "%s", line.c_str());
+                        TruncateUtf8GraphemeSafe(member.displayName, 36U, 1U) + " (" + FormatByteSize(member.bytes) + ")";
+                    ImGui::PushStyleColor(ImGuiCol_Text, palette.textMuted);
+                    ImGui::TextUnformatted(line.c_str());
+                    ImGui::PopStyleColor();
                     ++shown;
                 }
             }
         }
     } else {
-        const std::string clampedPreview = TruncateUtf8GraphemeSafe(item.previewText, 84U, 2U);
+        const std::string clampedPreview = TruncateUtf8GraphemeSafe(item.previewText, 76U, 2U);
         ImGui::PushStyleColor(ImGuiCol_Text, palette.textPrimary);
-        ImGui::PushTextWrapPos(bodyStart.x + bodyAvail.x);
         ImGui::TextUnformatted(clampedPreview.c_str());
-        ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
     }
+
+    ImGui::PopTextWrapPos();
+    cardDl->PopClipRect();
 
     if (!actionButtonClicked && !actionButtonHovered && cardHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         ripple_.Trigger(ImGui::GetMousePos(), cardSize.x * 0.45f, nowMs, 220ULL);
@@ -816,10 +874,10 @@ void MainWindow::Render(FrameRenderContext& ctx) {
         }
     }
 
-    // 评估 M3 视图进场切换动画（220ms 轻柔滑入淡入，结束后归零不耗电）
+    // 评估 M3 视图进场切换动画（柔和上浮淡入，避免横向偏移导致右侧边缘裁切）
     const float enterT = enterTransition_.Evaluate(ctx.nowMs, ctx.requestedNextDeadlineMs);
     const float enterAlpha = 0.30f + 0.70f * enterT;
-    const float slideOffsetX = (1.0f - enterT) * enterTransition_.Direction() * 18.0f * dpiScale;
+    const float enterLiftY = (1.0f - enterT) * 8.0f * dpiScale;
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -838,11 +896,10 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     }
     const bool hasWallpaper = wpView.ready && wpView.srv != nullptr;
 
-    // 根窗口使用 0 圆角贴合系统 DWM 圆角，内部卡片与 Tooltip 保持 M3 大圆角
     ImGui::PushStyleColor(ImGuiCol_WindowBg, hasWallpaper ? ImVec4(0.0f, 0.0f, 0.0f, 0.0f) : palette.mainWindowBg);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * dpiScale, 9.0f * dpiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * dpiScale, 10.0f * dpiScale));
     ImGui::Begin("QuickClipMainRoot", nullptr, kRootFlags);
 
     const ImVec2 winMin = ImGui::GetWindowPos();
@@ -854,17 +911,20 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     }
 
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, enterAlpha);
-    if (std::fabs(slideOffsetX) > 0.25f) {
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + slideOffsetX);
+    if (enterLiftY > 0.25f) {
+        ImGui::Dummy(ImVec2(0.0f, enterLiftY));
     }
 
     // 1. 顶栏 M3 玻璃胶囊状态切换 + 拖拽区 + 圆形图标按钮（齿轮 / 隐藏）
     const bool paused = actions_.isPaused ? actions_.isPaused() : false;
     const char* statusBtnLabel = paused ? "已暂停记录" : "QuickClip · 正在记录";
+    const float iconBtnW = 28.0f * dpiScale;
+    const float rightIconsWidth = ctx.borderless ? (iconBtnW * 2.0f + 6.0f * dpiScale) : iconBtnW;
+    const float maxStatusPillW = std::max(96.0f * dpiScale, ImGui::GetContentRegionAvail().x - rightIconsWidth - 12.0f * dpiScale);
     const ImVec2 statusPos = ImGui::GetCursorScreenPos();
     const ImVec2 statusTxtSz = ImGui::CalcTextSize(statusBtnLabel);
     const float pillH = 28.0f * dpiScale;
-    const float pillW = statusTxtSz.x + 30.0f * dpiScale;
+    const float pillW = std::min(maxStatusPillW, statusTxtSz.x + 30.0f * dpiScale);
     const ImVec2 pillMax(statusPos.x + pillW, statusPos.y + pillH);
 
     const bool statusClicked = ImGui::InvisibleButton("##status_pill_btn", ImVec2(pillW, pillH));
@@ -872,6 +932,7 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     ImVec4 statusBg = WithSurfaceAlpha(statusHovered ? palette.brandBlueHoverBg : palette.cardBg, hasWallpaper, 0.72f);
     WallpaperManager::DrawGlassPanel(
         bgDl, statusPos, pillMax, winMin, winMax, wpView, wallpaperConfig_, palette, statusBg, palette.cardBorder, pillH * 0.5f, 1.0f);
+    bgDl->PushClipRect(statusPos, pillMax, true);
     bgDl->AddCircleFilled(
         ImVec2(statusPos.x + 12.0f * dpiScale, statusPos.y + pillH * 0.5f),
         4.0f * dpiScale,
@@ -880,6 +941,7 @@ void MainWindow::Render(FrameRenderContext& ctx) {
         ImVec2(statusPos.x + 21.0f * dpiScale, statusPos.y + (pillH - statusTxtSz.y) * 0.5f),
         ImGui::ColorConvertFloat4ToU32(paused ? palette.warningText : palette.textPrimary),
         statusBtnLabel);
+    bgDl->PopClipRect();
 
     if (statusClicked) {
         ripple_.Trigger(ImGui::GetMousePos(), pillW * 0.6f, ctx.nowMs, 220ULL);
@@ -891,8 +953,6 @@ void MainWindow::Render(FrameRenderContext& ctx) {
         DrawGlassTooltip(palette, dpiScale, "点击切换暂停或恢复记录");
     }
 
-    const float iconBtnW = 28.0f * dpiScale;
-    const float rightIconsWidth = ctx.borderless ? (iconBtnW * 2.0f + 6.0f * dpiScale) : iconBtnW;
     const float rightIconsStartX = ImGui::GetWindowContentRegionMax().x - rightIconsWidth;
     if (ctx.borderless) {
         ImGui::SameLine(0.0f, 4.0f * dpiScale);
@@ -928,7 +988,6 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     DrawCategoryTabs(palette, dpiScale, winMin, winMax, wpView, ctx.nowMs, ctx.requestedNextDeadlineMs);
 
     // 3. M3 全圆角玻璃搜索栏 + 清空入口
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2.0f * dpiScale);
     if (focusSearchNextFrame_) {
         ImGui::SetKeyboardFocusHere();
         focusSearchNextFrame_ = false;
@@ -952,7 +1011,7 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     ImGui::PopStyleColor(4);
     ImGui::PopStyleVar(1);
 
-    // 持久状态提示与自动消隐 M3 毛玻璃 Toast
+    // 持久状态提示与自动消隐 M3 毛玻璃 Toast（全部自动换行）
     if (!hotkeyNotice_.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, palette.warningText);
         ImGui::TextWrapped("[热键] %s", hotkeyNotice_.c_str());
@@ -971,8 +1030,10 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     if (!statusBanner_.empty()) {
         const ImVec2 toastPos = ImGui::GetCursorScreenPos();
         const float toastW = ImGui::GetContentRegionAvail().x;
-        const ImVec2 textSz = ImGui::CalcTextSize(statusBanner_.c_str(), nullptr, false, toastW - 18.0f * dpiScale);
-        const ImVec2 toastMax(toastPos.x + toastW, toastPos.y + textSz.y + 10.0f * dpiScale);
+        const float toastPadX = 10.0f * dpiScale;
+        const float toastPadY = 5.0f * dpiScale;
+        const ImVec2 textSz = ImGui::CalcTextSize(statusBanner_.c_str(), nullptr, false, std::max(40.0f, toastW - toastPadX * 2.0f));
+        const ImVec2 toastMax(toastPos.x + toastW, toastPos.y + textSz.y + toastPadY * 2.0f);
         WallpaperManager::DrawGlassPanel(
             bgDl,
             toastPos,
@@ -986,14 +1047,14 @@ void MainWindow::Render(FrameRenderContext& ctx) {
             statusBannerWarning_ ? palette.warningText : palette.toastBorder,
             10.0f * dpiScale,
             1.0f);
-        ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + 9.0f * dpiScale, ImGui::GetCursorPosY() + 5.0f * dpiScale));
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + toastW - 18.0f * dpiScale);
+        ImGui::SetCursorScreenPos(ImVec2(toastPos.x + toastPadX, toastPos.y + toastPadY));
+        ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x - toastPadX);
         ImGui::TextColored(statusBannerWarning_ ? palette.warningText : palette.pinBadgeText, "%s", statusBanner_.c_str());
         ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f * dpiScale));
+        ImGui::SetCursorScreenPos(ImVec2(toastPos.x, toastMax.y + 4.0f * dpiScale));
     }
 
-    // 4. 剪贴板历史毛玻璃卡片列表区
+    // 4. 剪贴板历史毛玻璃卡片列表区（启用 AlwaysUseWindowPadding 保证四周均匀留白）
     const float footerHeight = 32.0f * dpiScale;
     const ImVec2 listMin = ImGui::GetCursorScreenPos();
     const ImVec2 listAvail = ImGui::GetContentRegionAvail();
@@ -1006,33 +1067,45 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14.0f * dpiScale);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(7.0f * dpiScale, 7.0f * dpiScale));
-    ImGui::BeginChild("ClipListRegion", ImVec2(0.0f, -footerHeight), false);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9.0f * dpiScale, 9.0f * dpiScale));
+    ImGui::BeginChild("ClipListRegion", ImVec2(0.0f, -footerHeight), ImGuiChildFlags_AlwaysUseWindowPadding);
 
     if (items_.empty()) {
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 26.0f * dpiScale);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 24.0f * dpiScale);
+        ImGui::PushTextWrapPos(0.0f);
         const bool hasQuery = (searchBuffer_[0] != '\0');
         if (hasQuery) {
             ImGui::TextColored(palette.textPrimary, "未找到匹配的历史记录");
             ImGui::Spacing();
-            ImGui::TextColored(palette.textMuted, "请尝试调整关键词，或切换顶部分类标签重新查找。");
+            ImGui::PushStyleColor(ImGuiCol_Text, palette.textMuted);
+            ImGui::TextWrapped("请尝试调整关键词，或切换顶部分类标签重新查找。");
+            ImGui::PopStyleColor();
         } else if (activeTab_ == ClipCategoryTab::Image) {
             ImGui::TextColored(palette.textPrimary, "暂无图片记录");
             ImGui::Spacing();
-            ImGui::TextColored(palette.textMuted, "截图或复制图片即可自动无损收录，单击卡片写回原图。");
+            ImGui::PushStyleColor(ImGuiCol_Text, palette.textMuted);
+            ImGui::TextWrapped("截图或复制图片即可自动无损收录，单击卡片写回原图。");
+            ImGui::PopStyleColor();
         } else if (activeTab_ == ClipCategoryTab::File) {
             ImGui::TextColored(palette.textPrimary, "暂无文件记录");
             ImGui::Spacing();
-            ImGui::TextColored(palette.textMuted, "复制本地普通文件或压缩包（最多 32 个、64 MiB）即可自动收录。");
+            ImGui::PushStyleColor(ImGuiCol_Text, palette.textMuted);
+            ImGui::TextWrapped("复制本地普通文件或压缩包（最多 32 个、64 MiB）即可自动收录。");
+            ImGui::PopStyleColor();
         } else if (activeTab_ == ClipCategoryTab::Text) {
             ImGui::TextColored(palette.textPrimary, "暂无文本记录");
             ImGui::Spacing();
-            ImGui::TextColored(palette.textMuted, "复制任意纯文本即可自动收录，按 Enter 或单击写回粘贴。");
+            ImGui::PushStyleColor(ImGuiCol_Text, palette.textMuted);
+            ImGui::TextWrapped("复制任意纯文本即可自动收录，按 Enter 或单击写回粘贴。");
+            ImGui::PopStyleColor();
         } else {
             ImGui::TextColored(palette.textPrimary, "历史记录为空");
             ImGui::Spacing();
-            ImGui::TextColored(palette.textMuted, "复制文本、图片、截图或本地文件即可自动收录。");
+            ImGui::PushStyleColor(ImGuiCol_Text, palette.textMuted);
+            ImGui::TextWrapped("复制文本、图片、截图或本地文件即可自动收录。");
+            ImGui::PopStyleColor();
         }
+        ImGui::PopTextWrapPos();
     } else {
         for (std::size_t i = 0; i < items_.size(); ++i) {
             DrawHistoryCard(i, items_[i], palette, dpiScale, winMin, winMax, wpView, ctx.nowMs);
@@ -1086,7 +1159,7 @@ void MainWindow::Render(FrameRenderContext& ctx) {
         clearModalOpen_ = true;
         ImGui::Checkbox("同时删除置顶记录", &clearIncludePinned_);
         ImGui::Separator();
-        ImGui::PushTextWrapPos(300.0f * dpiScale);
+        ImGui::PushTextWrapPos(290.0f * dpiScale);
         if (clearIncludePinned_) {
             ImGui::TextUnformatted("将删除全部历史记录（包含置顶记录），不会清空当前系统剪贴板或界面壁纸。");
         } else {
@@ -1120,7 +1193,6 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     DrawDetailPreviewPopup(palette, dpiScale);
     HandleKeyboardNavigation(ctx.imeComposing);
 
-    // 顶层叠加 M3 点击轻涟漪（播完自动熄灭，不额外占用空闲帧）
     ripple_.DrawAndAdvance(
         ImGui::GetForegroundDrawList(), winMin, winMax, palette.rippleColor, ctx.nowMs, ctx.requestedNextDeadlineMs);
 

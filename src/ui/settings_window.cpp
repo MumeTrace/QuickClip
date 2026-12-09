@@ -51,8 +51,24 @@ void DrawWrappedColoredText(const ImVec4& color, const char* text) {
     ImGui::PopStyleColor();
 }
 
+void DrawCenteredClippedText(ImDrawList* dl,
+                             const ImVec2& rectMin,
+                             const ImVec2& rectMax,
+                             const ImVec4& color,
+                             const char* text) {
+    if (dl == nullptr || text == nullptr) {
+        return;
+    }
+    const ImVec2 sz = ImGui::CalcTextSize(text);
+    const float x = rectMin.x + std::max(2.0f, ((rectMax.x - rectMin.x) - sz.x) * 0.5f);
+    const float y = rectMin.y + std::max(1.0f, ((rectMax.y - rectMin.y) - sz.y) * 0.5f);
+    dl->PushClipRect(rectMin, rectMax, true);
+    dl->AddText(ImVec2(x, y), ImGui::ColorConvertFloat4ToU32(color), text);
+    dl->PopClipRect();
+}
+
 /**
- * @brief 开启 M3 毛玻璃内容卡片（有壁纸时透射模糊背景 + 顶部玻璃高光边，无壁纸时呈现 M3 Tonal 表面）
+ * @brief 开启 M3 毛玻璃内容卡片（启用 AlwaysUseWindowPadding 保证四周留白与内部文字自动换行）
  */
 void BeginArticleCard(const char* id,
                       const UiThemePalette& palette,
@@ -66,11 +82,11 @@ void BeginArticleCard(const char* id,
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, rounding);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f * dpiScale, 14.0f * dpiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * dpiScale, 15.0f * dpiScale));
     ImGui::BeginChild(
         id,
         ImVec2(0.0f, 0.0f),
-        ImGuiChildFlags_AutoResizeY,
+        ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding,
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
     const ImVec2 cardMin = ImGui::GetWindowPos();
@@ -91,18 +107,19 @@ void BeginArticleCard(const char* id,
         palette.settingsCardBorder,
         rounding,
         1.0f);
+
+    // 卡片内部统一启用自动换行，防止任意文本顶出右边框
+    ImGui::PushTextWrapPos(0.0f);
 }
 
 void EndArticleCard(float dpiScale) {
+    ImGui::PopTextWrapPos();
     ImGui::EndChild();
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
-    ImGui::Dummy(ImVec2(0.0f, 8.0f * dpiScale));
+    ImGui::Dummy(ImVec2(0.0f, 10.0f * dpiScale));
 }
 
-/**
- * @brief 绘制 M3 全圆角胶囊主操作按钮
- */
 bool DrawPrimaryButton(const char* label, const UiThemePalette& palette, float dpiScale) {
     ImGui::PushStyleColor(ImGuiCol_Button, palette.settingsPrimaryBtnBg);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette.settingsPrimaryBtnHover);
@@ -110,16 +127,13 @@ bool DrawPrimaryButton(const char* label, const UiThemePalette& palette, float d
     ImGui::PushStyleColor(ImGuiCol_Text, palette.onAccentText);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 18.0f * dpiScale);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(16.0f * dpiScale, 7.5f * dpiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(15.0f * dpiScale, 7.5f * dpiScale));
     const bool clicked = ImGui::Button(label);
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(4);
     return clicked;
 }
 
-/**
- * @brief 绘制 M3 全圆角描边玻璃按钮
- */
 bool DrawOutlinedButton(const char* label,
                         const UiThemePalette& palette,
                         float dpiScale,
@@ -132,7 +146,7 @@ bool DrawOutlinedButton(const char* label,
     ImGui::PushStyleColor(ImGuiCol_Text, danger ? palette.dangerText : palette.textPrimary);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 18.0f * dpiScale);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14.0f * dpiScale, 7.0f * dpiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(13.0f * dpiScale, 7.0f * dpiScale));
     const bool clicked = ImGui::Button(label);
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(5);
@@ -224,7 +238,7 @@ void SettingsWindow::OpenDefaultTab() noexcept {
 }
 
 void SettingsWindow::PlayEnterTransition(float direction) noexcept {
-    const std::uint64_t duration = (std::fabs(direction) > 0.1f) ? 230ULL : 160ULL;
+    const std::uint64_t duration = (std::fabs(direction) > 0.1f) ? 220ULL : 160ULL;
     enterTransition_.Start(static_cast<std::uint64_t>(GetTickCount64()), duration, direction);
 }
 
@@ -303,10 +317,10 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
     const UiThemePalette& palette = (ctx.palette != nullptr) ? *ctx.palette : fallbackPalette;
     const float dpiScale = std::max(1.0f, ctx.dpiScale);
 
-    // 评估 M3 视图进场切换动画（230ms 共享轴轻滑淡入，结束立刻归零）
+    // 柔和上浮淡入动画（不横向偏出右边框）
     const float enterT = enterTransition_.Evaluate(ctx.nowMs, ctx.requestedNextDeadlineMs);
     const float enterAlpha = 0.30f + 0.70f * enterT;
-    const float enterSlideX = (1.0f - enterT) * enterTransition_.Direction() * 20.0f * dpiScale;
+    const float enterLiftY = (1.0f - enterT) * 10.0f * dpiScale;
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -348,8 +362,8 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
     glassCtx.nowMs = ctx.nowMs;
 
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, enterAlpha);
-    if (std::fabs(enterSlideX) > 0.25f) {
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + enterSlideX);
+    if (enterLiftY > 0.25f) {
+        ImGui::Dummy(ImVec2(0.0f, enterLiftY));
     }
 
     // 1. 顶部常驻 M3 顶栏：返回按钮、页面标题、无边框拖拽区、状态胶囊与关闭按钮
@@ -407,6 +421,7 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
         palette.settingsCardBorder,
         statusPillH * 0.5f,
         1.0f);
+    bgDl->PushClipRect(statusPos, statusMax, true);
     bgDl->AddCircleFilled(
         ImVec2(statusPos.x + 11.0f * dpiScale, statusPos.y + statusPillH * 0.5f),
         3.8f * dpiScale,
@@ -415,6 +430,7 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
         ImVec2(statusPos.x + 20.0f * dpiScale, statusPos.y + (statusPillH - statusTxtSz.y) * 0.5f),
         ImGui::ColorConvertFloat4ToU32(paused_ ? palette.warningText : palette.textPrimary),
         statusText);
+    bgDl->PopClipRect();
     ImGui::Dummy(ImVec2(statusPillW, statusPillH));
 
     if (ctx.borderless) {
@@ -478,7 +494,7 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
         ImGui::PopStyleVar(1);
     };
 
-    const float footerReserve = 26.0f * dpiScale;
+    const float footerReserve = 28.0f * dpiScale;
 
     if (isNarrow) {
         const float navH = 38.0f * dpiScale;
@@ -518,11 +534,8 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
             if (!selected && hovered) {
                 bgDl->AddRectFilled(segMin, segMax, ImGui::ColorConvertFloat4ToU32(palette.brandBlueHoverBg), segH * 0.5f);
             }
-            const ImVec2 txtSz = ImGui::CalcTextSize(kNavLabels[i]);
-            bgDl->AddText(
-                ImVec2(segMin.x + (segW - txtSz.x) * 0.5f, segMin.y + (segH - txtSz.y) * 0.5f),
-                ImGui::ColorConvertFloat4ToU32(selected ? palette.settingsNavActiveText : palette.textPrimary),
-                kNavLabels[i]);
+            DrawCenteredClippedText(bgDl, segMin, segMax,
+                                    selected ? palette.settingsNavActiveText : palette.textPrimary, kNavLabels[i]);
             if (clicked) {
                 onSelectNavTab(i);
             }
@@ -530,9 +543,11 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
         ImGui::SetCursorScreenPos(ImVec2(navMin.x, navMax.y + 8.0f * dpiScale));
 
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-        ImGui::BeginChild("SettingsBodyNarrow", ImVec2(0.0f, -footerReserve), false);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f * dpiScale, 2.0f * dpiScale));
+        ImGui::BeginChild("SettingsBodyNarrow", ImVec2(0.0f, -footerReserve), ImGuiChildFlags_AlwaysUseWindowPadding);
         renderActiveBody();
         ImGui::EndChild();
+        ImGui::PopStyleVar(1);
         ImGui::PopStyleColor();
     } else {
         const float navW = 152.0f * dpiScale;
@@ -566,7 +581,6 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
         const ImVec2 pillMin(navOrigin.x + navPad, pillY);
         const ImVec2 pillMax(pillMin.x + pillW, pillMin.y + itemH);
         navDl->AddRectFilled(pillMin, pillMax, ImGui::ColorConvertFloat4ToU32(palette.settingsNavActiveBg), itemH * 0.5f);
-        // 左侧 M3 主题色圆角小竖条，强化当前导航项辨识度
         navDl->AddRectFilled(
             ImVec2(pillMin.x + 5.0f * dpiScale, pillMin.y + 9.0f * dpiScale),
             ImVec2(pillMin.x + 8.5f * dpiScale, pillMax.y - 9.0f * dpiScale),
@@ -587,10 +601,12 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
                 navDl->AddRectFilled(itemMin, itemMax, ImGui::ColorConvertFloat4ToU32(palette.brandBlueHoverBg), itemH * 0.5f);
             }
             const ImVec2 txtSz = ImGui::CalcTextSize(kNavLabels[i]);
+            navDl->PushClipRect(itemMin, itemMax, true);
             navDl->AddText(
                 ImVec2(itemMin.x + 18.0f * dpiScale, itemMin.y + (itemH - txtSz.y) * 0.5f),
                 ImGui::ColorConvertFloat4ToU32(selected ? palette.settingsNavActiveText : palette.textPrimary),
                 kNavLabels[i]);
+            navDl->PopClipRect();
             if (clicked) {
                 onSelectNavTab(i);
             }
@@ -599,19 +615,21 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
 
         ImGui::SameLine(0.0f, 16.0f * dpiScale);
 
-        ImGui::BeginChild("SettingsBodyWide", ImVec2(0.0f, -footerReserve), false);
+        // 右侧滚动画布预留少量内边距，避免卡片紧贴滚动条
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f * dpiScale, 2.0f * dpiScale));
+        ImGui::BeginChild("SettingsBodyWide", ImVec2(0.0f, -footerReserve), ImGuiChildFlags_AlwaysUseWindowPadding);
         renderActiveBody();
         ImGui::EndChild();
+        ImGui::PopStyleVar(1);
         ImGui::PopStyleColor();
     }
 
-    // 3. 底部操作反馈区
+    // 3. 底部操作反馈区（自动换行不越界）
     if (!feedbackMessage_.empty()) {
-        ImGui::TextColored(feedbackIsError_ ? palette.dangerText : palette.settingsOutputAccent,
-                           "%s",
-                           feedbackMessage_.c_str());
+        DrawWrappedColoredText(feedbackIsError_ ? palette.dangerText : palette.settingsOutputAccent,
+                               feedbackMessage_.c_str());
     } else if (wpView.failed && !wpView.statusText.empty()) {
-        ImGui::TextColored(palette.textMuted, "[壁纸] %s", wpView.statusText.c_str());
+        DrawWrappedColoredText(palette.textMuted, ("[壁纸] " + wpView.statusText).c_str());
     }
 
     RenderConfirmModal(palette, dpiScale);
@@ -644,7 +662,7 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
 void SettingsWindow::RenderStorageTab(const UiThemePalette& palette, float dpiScale, const GlassRenderContext& glass) {
     const bool hasWallpaper = glass.wpView.ready && glass.wpView.srv != nullptr;
     ImGui::TextColored(palette.textPrimary, "存储与上限");
-    ImGui::TextColored(palette.textMuted, "管理保留的历史条数与本地缓存空间。");
+    DrawWrappedColoredText(palette.textMuted, "管理保留的历史条数与本地缓存空间。");
     ImGui::Dummy(ImVec2(0.0f, 6.0f * dpiScale));
 
     BeginArticleCard("##card_usage", palette, dpiScale, glass.winMin, glass.winMax, glass.wpView, appliedSettingsWallpaper_);
@@ -656,7 +674,7 @@ void SettingsWindow::RenderStorageTab(const UiThemePalette& palette, float dpiSc
         std::to_string(stats_.pinnedCount) + " 条置顶 · " +
         FormatBytesForSettings(stats_.totalBytes) + " / " +
         FormatBytesForSettings(appliedQuotaBytes_);
-    ImGui::TextUnformatted(usageLine.c_str());
+    ImGui::TextWrapped("%s", usageLine.c_str());
 
     const float ratio = (appliedQuotaBytes_ > 0)
                             ? std::clamp(
@@ -682,10 +700,12 @@ void SettingsWindow::RenderStorageTab(const UiThemePalette& palette, float dpiSc
     ImGui::TextColored(palette.textPrimary, "双限额设置");
     ImGui::Spacing();
 
-    ImGui::SetNextItemWidth(140.0f * dpiScale);
-    ImGui::InputInt("历史上限（条，1~100000）", &draftMaxCount_);
-    ImGui::SetNextItemWidth(140.0f * dpiScale);
-    ImGui::InputInt("缓存配额（MiB，1~65536）", &draftQuotaMiB_);
+    const float inputW = std::clamp(ImGui::GetContentRegionAvail().x * 0.42f, 110.0f * dpiScale, 150.0f * dpiScale);
+    ImGui::SetNextItemWidth(inputW);
+    ImGui::InputInt("历史上限 (条)", &draftMaxCount_);
+    ImGui::SetNextItemWidth(inputW);
+    ImGui::InputInt("缓存配额 (MiB)", &draftQuotaMiB_);
+    DrawWrappedColoredText(palette.textMuted, "范围：条数 1~100000，配额 1~65536 MiB。");
 
     const bool inputValid =
         (draftMaxCount_ >= 1 && draftMaxCount_ <= 100000) &&
@@ -750,8 +770,9 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
 
     int targetIdx = (wallpaperTarget_ == WallpaperTarget::Clipboard) ? 0 : 1;
     static constexpr const char* kTargetLabels[2] = {"剪贴板窗口 (360×520)", "设置窗口 (780×580)"};
-    const float comboW = std::min(210.0f * dpiScale, std::max(150.0f * dpiScale, cardAvailW - 100.0f * dpiScale));
-    ImGui::SetNextItemWidth(comboW);
+    const float labelW = ImGui::CalcTextSize("目标窗口").x + 14.0f * dpiScale;
+    const float comboW = std::clamp(cardAvailW - labelW - 140.0f * dpiScale, 150.0f * dpiScale, 210.0f * dpiScale);
+    ImGui::SetNextItemWidth(std::min(comboW, std::max(110.0f * dpiScale, cardAvailW - labelW)));
     if (ImGui::Combo("目标窗口", &targetIdx, kTargetLabels, 2)) {
         const WallpaperTarget nextTarget = (targetIdx == 0) ? WallpaperTarget::Clipboard : WallpaperTarget::Settings;
         if (nextTarget != wallpaperTarget_) {
@@ -761,9 +782,9 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
         }
     }
 
-    const float pickBtnW = ImGui::CalcTextSize("选择本地图片…").x + 32.0f * dpiScale;
-    const float comboRowUsed = comboW + ImGui::CalcTextSize("目标窗口").x + 18.0f * dpiScale;
-    if (cardAvailW - comboRowUsed >= pickBtnW + 10.0f * dpiScale) {
+    const float pickBtnW = ImGui::CalcTextSize("选择本地图片…").x + 30.0f * dpiScale;
+    const float rowRightLimitTop = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    if (rowRightLimitTop - ImGui::GetItemRectMax().x >= pickBtnW + 10.0f * dpiScale) {
         ImGui::SameLine(0.0f, 10.0f * dpiScale);
     }
     if (DrawOutlinedButton("选择本地图片…", palette, dpiScale, false, hasWallpaper)) {
@@ -775,15 +796,17 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
 
     ImGui::Spacing();
 
+    // 按目标窗口真实比例计算预览尺寸；宽屏左右并排（预留充足右侧控制宽度），窄屏上下居中排列
     const bool isClipboardTarget = (wallpaperTarget_ == WallpaperTarget::Clipboard);
     const float aspectRatio = isClipboardTarget ? (360.0f / 520.0f) : (780.0f / 580.0f);
-    const bool sideBySide = cardAvailW >= (430.0f * dpiScale);
+    const bool sideBySide = cardAvailW >= (470.0f * dpiScale);
 
-    float previewW = isClipboardTarget ? (168.0f * dpiScale) : (236.0f * dpiScale);
-    const float maxPreviewW = sideBySide ? (cardAvailW * 0.44f) : std::min(cardAvailW - 4.0f * dpiScale, 260.0f * dpiScale);
-    previewW = std::clamp(previewW, 128.0f * dpiScale, std::max(128.0f * dpiScale, maxPreviewW));
+    float previewW = isClipboardTarget ? (158.0f * dpiScale) : (216.0f * dpiScale);
+    const float maxPreviewW = sideBySide ? (cardAvailW * 0.40f) : std::min(cardAvailW - 4.0f * dpiScale, 240.0f * dpiScale);
+    previewW = std::clamp(previewW, 120.0f * dpiScale, std::max(120.0f * dpiScale, maxPreviewW));
     const float previewH = previewW / aspectRatio;
 
+    const bool hasAnyImage = !draftSourcePath_.empty() || !AppliedWallpaperFor(wallpaperTarget_).fileName.empty();
     WallpaperTextureView previewTex;
     if (wallpaperManager_ != nullptr) {
         if (!draftSourcePath_.empty()) {
@@ -810,7 +833,7 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
             cornerR);
     }
 
-    // 预览内同样展示 M3 毛玻璃示意卡片（裁剪在预览框内）
+    // 预览内叠加自适应 M3 毛玻璃示意卡片（文字居中并裁剪在框内）
     const float lineH = ImGui::GetTextLineHeight();
     const float pad = 10.0f * dpiScale;
     const float titleY = previewPos.y + 8.0f * dpiScale;
@@ -819,12 +842,14 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
 
     const float cardTop = titleY + lineH + 6.0f * dpiScale;
     const float cardInnerPad = 7.0f * dpiScale;
-    const float cardH = std::min(lineH * 2.0f + cardInnerPad * 2.0f + 4.0f * dpiScale, previewMax.y - cardTop - pad);
-    if (cardH > lineH + 8.0f * dpiScale) {
+    const float desiredCardH = lineH * 2.0f + cardInnerPad * 2.0f + 4.0f * dpiScale;
+    const float maxCardH = previewMax.y - cardTop - pad - lineH - 6.0f * dpiScale;
+    const float cardH = std::min(desiredCardH, std::max(0.0f, maxCardH));
+    if (cardH >= lineH + cardInnerPad * 2.0f) {
         const ImVec2 mockCardMin(previewPos.x + pad, cardTop);
         const ImVec2 mockCardMax(previewMax.x - pad, cardTop + cardH);
         ImVec4 mockCardBg = palette.cardBg;
-        mockCardBg.w = drewWallpaper ? 0.72f : 1.0f;
+        mockCardBg.w = drewWallpaper ? 0.74f : 1.0f;
         WallpaperManager::DrawGlassPanel(
             dl,
             mockCardMin,
@@ -839,42 +864,37 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
             8.0f * dpiScale,
             1.0f);
 
-        const float textWrapW = std::max(40.0f, (mockCardMax.x - mockCardMin.x) - cardInnerPad * 2.0f);
-        dl->PushClipRect(ImVec2(mockCardMin.x + 2.0f, mockCardMin.y + 2.0f),
-                         ImVec2(mockCardMax.x - 2.0f, mockCardMax.y - 2.0f),
-                         true);
-        dl->AddText(ImGui::GetFont(),
-                    ImGui::GetFontSize(),
-                    ImVec2(mockCardMin.x + cardInnerPad, mockCardMin.y + cardInnerPad),
-                    ImGui::ColorConvertFloat4ToU32(palette.textPrimary),
-                    "示例内容",
-                    nullptr,
-                    textWrapW);
-        dl->AddText(ImGui::GetFont(),
-                    ImGui::GetFontSize() * 0.90f,
-                    ImVec2(mockCardMin.x + cardInnerPad, mockCardMin.y + cardInnerPad + lineH + 2.0f * dpiScale),
-                    ImGui::ColorConvertFloat4ToU32(palette.textMuted),
-                    drewWallpaper ? "毛玻璃预览一致" : "默认纯色背景",
-                    nullptr,
-                    textWrapW);
+        const ImVec2 innerMin(mockCardMin.x + cardInnerPad, mockCardMin.y + cardInnerPad);
+        const ImVec2 innerMax(mockCardMax.x - cardInnerPad, mockCardMax.y - cardInnerPad);
+        dl->PushClipRect(innerMin, innerMax, true);
+        dl->AddText(innerMin, ImGui::ColorConvertFloat4ToU32(palette.textPrimary), "示例卡片");
+        const char* subHint = drewWallpaper ? "预览与应用一致"
+                                            : (previewTex.failed ? "图片解码失败"
+                                                                 : (hasAnyImage ? "正在加载预览…" : "默认纯色背景"));
+        if (innerMax.y - innerMin.y >= lineH * 1.8f) {
+            dl->AddText(
+                ImVec2(innerMin.x, innerMin.y + lineH + 2.0f * dpiScale),
+                ImGui::ColorConvertFloat4ToU32(previewTex.failed ? palette.dangerText : palette.textMuted),
+                subHint);
+        }
         dl->PopClipRect();
     }
 
-    if (previewTex.failed && !previewTex.statusText.empty()) {
-        dl->AddText(ImVec2(previewPos.x + pad, previewMax.y - lineH - 6.0f * dpiScale),
-                    ImGui::ColorConvertFloat4ToU32(palette.dangerText),
-                    "图片解码失败");
-    }
+    // 底部比例提示条，清晰标明当前画幅
+    const char* ratioTag = isClipboardTarget ? "360 × 520" : "780 × 580";
+    const ImVec2 ratioMin(previewPos.x + pad, previewMax.y - lineH - 6.0f * dpiScale);
+    const ImVec2 ratioMax(previewMax.x - pad, previewMax.y - 4.0f * dpiScale);
+    DrawCenteredClippedText(dl, ratioMin, ratioMax, palette.textMuted, ratioTag);
+
     dl->PopClipRect();
     dl->AddRect(previewPos, previewMax, ImGui::ColorConvertFloat4ToU32(palette.brandBlue), cornerR, 0, 1.5f);
 
-    const bool hasAnyImage = !draftSourcePath_.empty() || !AppliedWallpaperFor(wallpaperTarget_).fileName.empty();
     const bool targetHasSaved = !AppliedWallpaperFor(wallpaperTarget_).fileName.empty();
     const bool canApply = hasAnyImage && !previewTex.failed;
 
-    auto renderControls = [&]() {
-        const float ctrlAvailW = ImGui::GetContentRegionAvail().x;
-        const float sliderW = std::clamp(ctrlAvailW - 108.0f * dpiScale, 110.0f * dpiScale, 220.0f * dpiScale);
+    auto renderControls = [&](float panelW) {
+        const float sliderLabelReserve = 76.0f * dpiScale;
+        const float sliderW = std::clamp(panelW - sliderLabelReserve, 96.0f * dpiScale, 210.0f * dpiScale);
 
         ImGui::BeginDisabled(!hasAnyImage);
         ImGui::SetNextItemWidth(sliderW);
@@ -913,7 +933,11 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
         }
         ImGui::EndDisabled();
 
-        ImGui::SameLine(0.0f, 8.0f * dpiScale);
+        const float rowLimit = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        const float cancelBtnW = ImGui::CalcTextSize("取消修改").x + 30.0f * dpiScale;
+        if (rowLimit - ImGui::GetItemRectMax().x >= cancelBtnW + 8.0f * dpiScale) {
+            ImGui::SameLine(0.0f, 8.0f * dpiScale);
+        }
         if (DrawOutlinedButton("取消修改", palette, dpiScale, false, hasWallpaper)) {
             ripple_.Trigger(ImGui::GetMousePos(), 60.0f * dpiScale, glass.nowMs, 200ULL);
             ResetWallpaperDraftFromTarget(wallpaperTarget_);
@@ -921,10 +945,8 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
             feedbackIsError_ = false;
         }
 
-        const float resetBtnW = ImGui::CalcTextSize("恢复当前窗口默认").x + 32.0f * dpiScale;
-        const float rowRightLimit = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
-        const float remainingOnPrevRow = rowRightLimit - ImGui::GetItemRectMax().x;
-        if (remainingOnPrevRow >= resetBtnW + 8.0f * dpiScale) {
+        const float resetBtnW = ImGui::CalcTextSize("恢复当前窗口默认").x + 30.0f * dpiScale;
+        if (rowLimit - ImGui::GetItemRectMax().x >= resetBtnW + 8.0f * dpiScale) {
             ImGui::SameLine(0.0f, 8.0f * dpiScale);
         }
         ImGui::BeginDisabled(!targetHasSaved);
@@ -944,15 +966,17 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette,
     };
 
     if (sideBySide) {
+        const float gapX = 16.0f * dpiScale;
+        const float rightCtrlW = std::max(160.0f * dpiScale, cardAvailW - previewW - gapX);
         ImGui::Dummy(ImVec2(previewW, previewH));
-        ImGui::SameLine(0.0f, 16.0f * dpiScale);
+        ImGui::SameLine(0.0f, gapX);
         ImGui::BeginGroup();
-        renderControls();
+        renderControls(rightCtrlW);
         ImGui::EndGroup();
     } else {
         ImGui::Dummy(ImVec2(previewW, previewH));
         ImGui::Spacing();
-        renderControls();
+        renderControls(cardAvailW);
     }
 
     EndArticleCard(dpiScale);
@@ -969,7 +993,7 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     ImGui::Spacing();
 
     const float appearAvailW = ImGui::GetContentRegionAvail().x;
-    const float appearCtrlW = std::clamp(appearAvailW * 0.48f, 130.0f * dpiScale, 220.0f * dpiScale);
+    const float appearCtrlW = std::clamp(appearAvailW - 110.0f * dpiScale, 120.0f * dpiScale, 210.0f * dpiScale);
     bool appearanceChanged = false;
     int themeIdx = static_cast<int>(appearance_.themeMode);
     static constexpr const char* kThemeLabels[3] = {"跟随系统", "浅色主题", "深色主题"};
@@ -995,12 +1019,13 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     }
     DrawWrappedColoredText(palette.textMuted, "100% 时关闭透明效果；拖动滑块可即时预览半透明窗口。");
 
-    if (ImGui::Checkbox("启用无边框窗口（保留顶栏拖动与关闭按钮）", &appearance_.borderlessWindow)) {
+    if (ImGui::Checkbox("启用无边框窗口", &appearance_.borderlessWindow)) {
         appearanceChanged = true;
     }
-    if (ImGui::Checkbox("启用窗口圆角与阴影", &appearance_.enableWindowShadow)) {
+    if (ImGui::Checkbox("启用圆角与阴影", &appearance_.enableWindowShadow)) {
         appearanceChanged = true;
     }
+    DrawWrappedColoredText(palette.textMuted, "无边框模式保留顶栏拖动与右上角关闭按钮，方便跨屏移动。");
 
     if (appearanceChanged && actions_.onChangeAppearance) {
         actions_.onChangeAppearance(appearance_);
@@ -1025,7 +1050,7 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
         feedbackIsError_ = false;
     }
 
-    if (ImGui::Checkbox("严格模式：跳过来源不明的复制", &strictMode_)) {
+    if (ImGui::Checkbox("严格模式（跳过来源不明复制）", &strictMode_)) {
         if (actions_.onSetStrictMode) {
             actions_.onSetStrictMode(strictMode_);
         }
@@ -1034,7 +1059,7 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     }
 
     ImGui::Spacing();
-    ImGui::TextUnformatted("排除应用（每行一个进程名，例如：PasswordManager.exe）");
+    ImGui::TextWrapped("排除应用（每行一个进程名，例如：PasswordManager.exe）");
     ImGui::InputTextMultiline(
         "##excluded_apps",
         excludedAppsBuffer_.data(),
@@ -1062,7 +1087,8 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     ImGui::Spacing();
 
     static constexpr const char* kHotkeyOptions[2] = {"Win+V", "Ctrl+Alt+V"};
-    ImGui::SetNextItemWidth(180.0f * dpiScale);
+    const float hkW = std::clamp(ImGui::GetContentRegionAvail().x - 100.0f * dpiScale, 120.0f * dpiScale, 180.0f * dpiScale);
+    ImGui::SetNextItemWidth(hkW);
     if (ImGui::Combo("首选快捷键", &primaryHotkeyIndex_, kHotkeyOptions, 2)) {
         if (actions_.onChangePrimaryHotkey) {
             feedbackMessage_ = actions_.onChangePrimaryHotkey(kHotkeyOptions[primaryHotkeyIndex_]);
@@ -1071,7 +1097,7 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     }
 
     const std::string activeLine = "当前生效热键：" + (activeHotkey_.empty() ? std::string("仅托盘入口") : activeHotkey_);
-    ImGui::TextUnformatted(activeLine.c_str());
+    ImGui::TextWrapped("%s", activeLine.c_str());
     if (!hotkeyNotice_.empty()) {
         DrawWrappedColoredText(palette.textMuted, hotkeyNotice_.c_str());
     }
@@ -1093,8 +1119,8 @@ void SettingsWindow::RenderAboutTab(const UiThemePalette& palette, float dpiScal
     BeginArticleCard("##card_about", palette, dpiScale, glass.winMin, glass.winMax, glass.wpView, appliedSettingsWallpaper_);
     ImGui::TextColored(palette.textPrimary, "QuickClip");
     ImGui::Spacing();
-    ImGui::TextUnformatted("Windows 本地剪贴板历史管理器");
-    ImGui::Text("软件版本 v%s · 数据结构 v%d（SQLite3）", QUICKCLIP_VERSION_STRING, storage::kSupportedSchemaVersion);
+    ImGui::TextWrapped("Windows 本地剪贴板历史管理器");
+    ImGui::TextWrapped("软件版本 v%s · 数据结构 v%d（SQLite3）", QUICKCLIP_VERSION_STRING, storage::kSupportedSchemaVersion);
     ImGui::Spacing();
     ImGui::TextWrapped("受管数据目录：%s", dataDirDisplay_.c_str());
     ImGui::TextWrapped("当前唤出方式：%s", activeHotkey_.empty() ? "仅系统托盘" : activeHotkey_.c_str());
@@ -1119,7 +1145,7 @@ void SettingsWindow::RenderConfirmModal(const UiThemePalette& palette, float dpi
         ImGui::TextColored(palette.textPrimary, "%s", modalTitle_.c_str());
         ImGui::Separator();
         ImGui::Spacing();
-        ImGui::PushTextWrapPos(380.0f * dpiScale);
+        ImGui::PushTextWrapPos(360.0f * dpiScale);
         ImGui::TextUnformatted(modalDetail_.c_str());
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
