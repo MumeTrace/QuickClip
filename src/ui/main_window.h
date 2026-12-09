@@ -198,6 +198,8 @@ private:
     std::size_t pageIndex_ = 0;
     /** 稳定选中的记录 ID（0 表示无选中） */
     std::int64_t selectedClipId_ = 0;
+    /** 是否需要在下一帧将选中卡片滚动至可视区域 */
+    bool scrollToSelected_ = false;
     /** 是否需要重新拉取摘要 */
     bool dirty_ = true;
     /** 是否需要在下一帧聚焦搜索框 */

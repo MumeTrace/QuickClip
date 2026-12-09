@@ -49,6 +49,22 @@ std::string FormatByteSize(std::uint64_t bytes) {
 }
 
 /**
+ * @brief 绘制纯展示用圆角微标签（非按钮控件，不抢占点击与键盘焦点）
+ */
+void DrawBadgePill(const char* text, const ImVec4& bgColor, const ImVec4& textColor) {
+    const ImVec2 textSize = ImGui::CalcTextSize(text);
+    const ImVec2 pad(6.0f, 2.0f);
+    const ImVec2 pillSize(textSize.x + pad.x * 2.0f, textSize.y + pad.y * 2.0f);
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const ImVec2 maxPos(pos.x + pillSize.x, pos.y + pillSize.y);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(pos, maxPos, ImGui::ColorConvertFloat4ToU32(bgColor), 3.0f);
+    dl->AddText(ImVec2(pos.x + pad.x, pos.y + pad.y), ImGui::ColorConvertFloat4ToU32(textColor), text);
+    ImGui::Dummy(pillSize);
+}
+
+/**
  * @brief 获取记录类型短标签（区分文本、图片、压缩包与文件）
  */
 const char* KindBadgeLabel(const core::ClipSummary& item) noexcept {
@@ -241,6 +257,7 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
     ImGui::PushStyleColor(ImGuiCol_ChildBg, cardBg);
     ImGui::PushStyleColor(ImGuiCol_Border, cardBorder);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, isSelected ? 1.5f : 1.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
 
     // 普通卡片保持固定高度；文件组展开成员时按成员数量动态延展高度
@@ -249,46 +266,44 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
         const std::size_t memberRows = std::min<std::size_t>(expandedFileMembers_[item.id].size(), 8U);
         cardHeight += 10.0f + static_cast<float>(memberRows) * 20.0f;
     }
+
+    // 方向键切换选区时自动将当前选中卡片滚动到可视区域内
+    if (isSelected && scrollToSelected_) {
+        ImGui::SetScrollHereY(0.5f);
+        scrollToSelected_ = false;
+    }
+
     ImGui::BeginChild("##card", ImVec2(0.0f, cardHeight), true,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-    // 选中卡片左侧绘制 3px 品牌蓝竖条指示
+    const ImVec2 winPos = ImGui::GetWindowPos();
+    const ImVec2 winSize = ImGui::GetWindowSize();
+
+    // 选中卡片左侧绘制 3px 品牌蓝竖条指示，外框由 ChildBorder 完整包裹整张卡片
     if (isSelected) {
-        const ImVec2 winPos = ImGui::GetWindowPos();
-        const ImVec2 winSize = ImGui::GetWindowSize();
         ImGui::GetWindowDrawList()->AddRectFilled(
-            ImVec2(winPos.x, winPos.y + 4.0f),
-            ImVec2(winPos.x + 3.0f, winPos.y + winSize.y - 4.0f),
+            ImVec2(winPos.x + 1.0f, winPos.y + 4.0f),
+            ImVec2(winPos.x + 4.0f, winPos.y + winSize.y - 4.0f),
             IM_COL32(38, 111, 255, 255),
             1.5f);
     }
 
-    // 卡片第一行：类型徽章 + 置顶徽章 + 体积 + 右侧紧凑快捷操作
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5.0f, 1.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-
-    // 类型小徽章
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.918f, 0.949f, 1.000f, 1.00f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.918f, 0.949f, 1.000f, 1.00f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.918f, 0.949f, 1.000f, 1.00f));
-    ImGui::PushStyleColor(ImGuiCol_Text, kBrandBlue);
-    ImGui::SmallButton(KindBadgeLabel(item));
-    ImGui::PopStyleColor(4);
+    // 卡片第一行：纯绘制类型徽章 + 置顶徽章 + 体积 + 右侧紧凑快捷操作
+    DrawBadgePill(KindBadgeLabel(item), ImVec4(0.918f, 0.949f, 1.000f, 1.00f), kBrandBlue);
 
     if (item.pinned) {
         ImGui::SameLine(0.0f, 4.0f);
-        ImGui::PushStyleColor(ImGuiCol_Button, kPinBadgeBg);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kPinBadgeBg);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, kPinBadgeBg);
-        ImGui::PushStyleColor(ImGuiCol_Text, kPinBadgeText);
-        ImGui::SmallButton("置顶");
-        ImGui::PopStyleColor(4);
+        DrawBadgePill("置顶", kPinBadgeBg, kPinBadgeText);
     }
 
     ImGui::SameLine(0.0f, 6.0f);
     const std::string sizeText = FormatByteSize(item.bytes);
+    ImGui::AlignTextToFramePadding();
     ImGui::TextColored(kTextMuted, "%s", sizeText.c_str());
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5.0f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
 
     // 右侧对齐的紧凑操作按钮（多文件展开 / 置顶 / 复制 / 删除）
     const bool showExpandBtn = (item.kind == core::ClipKind::File && item.assetCount > 1U);
@@ -308,6 +323,7 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
     }
 
     bool actionButtonClicked = false;
+    bool actionButtonHovered = false;
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.93f, 0.98f, 1.00f));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.84f, 0.89f, 0.97f, 1.00f));
@@ -319,13 +335,13 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
             if (isExpanded) {
                 expandedFileMembers_.erase(item.id);
             } else {
-                // 仅在点击展开时按需查询成员列表，不提前加载所有组内文件详情
                 const auto fullOpt = storage_.GetById(item.id);
                 if (fullOpt.has_value()) {
                     expandedFileMembers_[item.id] = fullOpt->assets;
                 }
             }
         }
+        actionButtonHovered = actionButtonHovered || ImGui::IsItemHovered();
         ImGui::SameLine(0.0f, 4.0f);
     }
 
@@ -335,35 +351,30 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
             dirty_ = true;
         }
     }
+    actionButtonHovered = actionButtonHovered || ImGui::IsItemHovered();
     ImGui::SameLine(0.0f, 4.0f);
     if (ImGui::SmallButton("复制")) {
         actionButtonClicked = true;
         selectedClipId_ = item.id;
         CommitSelection(item.id, false);
     }
+    actionButtonHovered = actionButtonHovered || ImGui::IsItemHovered();
     ImGui::SameLine(0.0f, 4.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, kDangerRed);
     if (ImGui::SmallButton("删")) {
         actionButtonClicked = true;
         DeleteItemAt(index);
     }
+    actionButtonHovered = actionButtonHovered || ImGui::IsItemHovered();
     ImGui::PopStyleColor(5);
     ImGui::PopStyleVar(3);
 
-    // 正文或图片缩略图预览区：单击写回并粘贴
+    // 正文或图片缩略图预览区
     ImGui::Spacing();
     const ImVec2 bodyStart = ImGui::GetCursorScreenPos();
     const ImVec2 bodyAvail = ImGui::GetContentRegionAvail();
     const bool bodyVisible = ImGui::IsRectVisible(bodyStart, ImVec2(bodyStart.x + bodyAvail.x, bodyStart.y + bodyAvail.y));
 
-    if (ImGui::InvisibleButton("##commit_body", ImVec2(std::max(10.0f, bodyAvail.x), std::max(24.0f, bodyAvail.y)))) {
-        if (!actionButtonClicked) {
-            selectedClipId_ = item.id;
-            CommitSelection(item.id, true);
-        }
-    }
-
-    ImGui::SetCursorScreenPos(bodyStart);
     if (item.kind == core::ClipKind::Image) {
         constexpr float kThumbBoxW = 72.0f;
         constexpr float kThumbBoxH = 38.0f;
@@ -452,8 +463,16 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
         ImGui::PopStyleColor();
     }
 
+    // 点击整张卡片任意非操作按钮区域即选中并写回粘贴
+    if (!actionButtonClicked && !actionButtonHovered &&
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        selectedClipId_ = item.id;
+        CommitSelection(item.id, true);
+    }
+
     ImGui::EndChild();
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
 
     ImGui::PopID();
@@ -546,10 +565,12 @@ void MainWindow::HandleKeyboardNavigation(bool imeComposing) {
     if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) {
         if (currentIndex + 1 < items_.size()) {
             selectedClipId_ = items_[currentIndex + 1].id;
+            scrollToSelected_ = true;
         }
     } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) {
         if (currentIndex > 0) {
             selectedClipId_ = items_[currentIndex - 1].id;
+            scrollToSelected_ = true;
         }
     } else if (!imeComposing &&
                (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {

@@ -132,8 +132,7 @@ bool Dx11Window::Create(HINSTANCE instance, WindowCallbacks callbacks) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    // 禁用自动生成 imgui.ini，避免在程序目录写入配置
+    // 禁用 ImGui 内置键盘焦点导航，由主界面统一接管方向键、Enter 与 Esc，避免错位焦点框和误触分类按钮
     io.IniFilename = nullptr;
 
     ApplyPrototypeBaseStyle();

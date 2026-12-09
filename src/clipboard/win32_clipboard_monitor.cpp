@@ -960,9 +960,13 @@ PasteOutcome Win32ClipboardMonitor::WriteImageAndOptionallyPaste(std::span<const
         return PasteOutcome::WriteFailed;
     }
 
-    // 原生 PNG 回填时，同时从原图解码构造兼容 CF_DIB；若转换失败则直接返回失败，不伪造成功
+    // 原生 PNG 回填时同步准备 image/png 副本与兼容 CF_DIB；DIBV5 也补充兼容 CF_DIB 避免透明通道兼容问题
+    GlobalMemGuard mimePngMem;
     GlobalMemGuard compatDibMem;
     if (format == modules::image::ImagePayloadFormat::Png) {
+        if (fmtMimePng_ != 0) {
+            mimePngMem = allocGlobalCopy(rawBytes);
+        }
         const auto decoded = modules::image::ImageCodec::ValidateAndDecode(rawBytes, format, maxImageBytes_);
         if (!decoded.success) {
             return PasteOutcome::WriteFailed;
@@ -974,6 +978,14 @@ PasteOutcome Win32ClipboardMonitor::WriteImageAndOptionallyPaste(std::span<const
         compatDibMem = allocGlobalCopy(*dibOpt);
         if (compatDibMem.Get() == nullptr) {
             return PasteOutcome::WriteFailed;
+        }
+    } else if (format == modules::image::ImagePayloadFormat::DibV5) {
+        const auto decoded = modules::image::ImageCodec::ValidateAndDecode(rawBytes, format, maxImageBytes_);
+        if (decoded.success) {
+            const auto dibOpt = modules::image::ImageCodec::BuildCompatibleDib(decoded.image);
+            if (dibOpt.has_value()) {
+                compatDibMem = allocGlobalCopy(*dibOpt);
+            }
         }
     }
 
@@ -1004,6 +1016,12 @@ PasteOutcome Win32ClipboardMonitor::WriteImageAndOptionallyPaste(std::span<const
             }
             primaryMem.Release();
 
+            if (fmtMimePng_ != 0 && mimePngMem.Get() != nullptr) {
+                if (SetClipboardData(fmtMimePng_, mimePngMem.Get()) != nullptr) {
+                    mimePngMem.Release();
+                }
+            }
+
             if (SetClipboardData(CF_DIB, compatDibMem.Get()) == nullptr) {
                 return PasteOutcome::WriteFailed;
             }
@@ -1013,6 +1031,12 @@ PasteOutcome Win32ClipboardMonitor::WriteImageAndOptionallyPaste(std::span<const
                 return PasteOutcome::WriteFailed;
             }
             primaryMem.Release();
+
+            if (compatDibMem.Get() != nullptr) {
+                if (SetClipboardData(CF_DIB, compatDibMem.Get()) != nullptr) {
+                    compatDibMem.Release();
+                }
+            }
         } else {
             if (SetClipboardData(CF_DIB, primaryMem.Get()) == nullptr) {
                 return PasteOutcome::WriteFailed;

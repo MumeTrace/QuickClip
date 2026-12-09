@@ -745,21 +745,30 @@ std::optional<std::vector<std::uint8_t>> ImageCodec::BuildCompatibleDib(const De
         return std::nullopt;
     }
 
-    const std::uint64_t rowStride = static_cast<std::uint64_t>(source.width) * 4ULL;
+    // 检查是否存在真实透明像素：不透明图生成 24bpp CF_DIB，避免部分软件把 32bpp 通道误判成全透明空白图
+    bool hasTransparency = false;
+    for (std::size_t i = 3; i < source.rgba.size(); i += 4U) {
+        if (source.rgba[i] != 255U) {
+            hasTransparency = true;
+            break;
+        }
+    }
+
+    const std::uint16_t bitCount = hasTransparency ? 32U : 24U;
+    const std::uint64_t rowStride = ((static_cast<std::uint64_t>(source.width) * bitCount + 31ULL) / 32ULL) * 4ULL;
     const std::uint64_t pixelBytes = rowStride * static_cast<std::uint64_t>(source.height);
-    if (pixelBytes > (std::numeric_limits<std::uint32_t>::max)() - 40U) {
+    if (pixelBytes > (std::numeric_limits<std::uint32_t>::max)() - sizeof(BITMAPINFOHEADER)) {
         return std::nullopt;
     }
 
-    std::vector<std::uint8_t> dib(40U + static_cast<std::size_t>(pixelBytes), 0);
+    std::vector<std::uint8_t> dib(sizeof(BITMAPINFOHEADER) + static_cast<std::size_t>(pixelBytes), 0);
 
-    // 写入标准 40 字节 BITMAPINFOHEADER（32bpp BI_RGB 底行优先）
     BITMAPINFOHEADER hdr{};
     hdr.biSize = sizeof(BITMAPINFOHEADER);
     hdr.biWidth = static_cast<LONG>(source.width);
     hdr.biHeight = static_cast<LONG>(source.height);
     hdr.biPlanes = 1;
-    hdr.biBitCount = 32;
+    hdr.biBitCount = bitCount;
     hdr.biCompression = BI_RGB;
     hdr.biSizeImage = static_cast<DWORD>(pixelBytes);
     std::memcpy(dib.data(), &hdr, sizeof(BITMAPINFOHEADER));
@@ -768,12 +777,21 @@ std::optional<std::vector<std::uint8_t>> ImageCodec::BuildCompatibleDib(const De
     for (std::uint32_t y = 0; y < source.height; ++y) {
         const std::uint32_t srcY = source.height - 1U - y;
         const std::uint8_t* srcRow = source.rgba.data() + static_cast<std::size_t>(srcY) * source.width * 4U;
-        std::uint8_t* dstRow = dstBase + static_cast<std::size_t>(y) * source.width * 4U;
-        for (std::uint32_t x = 0; x < source.width; ++x) {
-            dstRow[x * 4U + 0] = srcRow[x * 4U + 2];  // B
-            dstRow[x * 4U + 1] = srcRow[x * 4U + 1];  // G
-            dstRow[x * 4U + 2] = srcRow[x * 4U + 0];  // R
-            dstRow[x * 4U + 3] = srcRow[x * 4U + 3];  // A
+        std::uint8_t* dstRow = dstBase + static_cast<std::size_t>(y) * static_cast<std::size_t>(rowStride);
+
+        if (hasTransparency) {
+            for (std::uint32_t x = 0; x < source.width; ++x) {
+                dstRow[x * 4U + 0] = srcRow[x * 4U + 2];  // B
+                dstRow[x * 4U + 1] = srcRow[x * 4U + 1];  // G
+                dstRow[x * 4U + 2] = srcRow[x * 4U + 0];  // R
+                dstRow[x * 4U + 3] = srcRow[x * 4U + 3];  // A
+            }
+        } else {
+            for (std::uint32_t x = 0; x < source.width; ++x) {
+                dstRow[x * 3U + 0] = srcRow[x * 4U + 2];  // B
+                dstRow[x * 3U + 1] = srcRow[x * 4U + 1];  // G
+                dstRow[x * 3U + 2] = srcRow[x * 4U + 0];  // R
+            }
         }
     }
 
