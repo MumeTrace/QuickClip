@@ -302,8 +302,8 @@ std::filesystem::path SqliteStorage::CacheRoot() const {
 }
 
 void SqliteStorage::InitializeSchemaLocked(sqlite3* dbHandle, bool isMemoryDb) {
-    // 1. 每个连接开启外键约束并设置有限 busy_timeout（3 秒）
-    sqlite3_busy_timeout(dbHandle, 3000);
+    // 1. 每个连接开启外键约束并设置有限 busy_timeout
+    sqlite3_busy_timeout(dbHandle, busyTimeoutMs_);
 
     char* errMsg = nullptr;
     int rc = sqlite3_exec(dbHandle, "PRAGMA foreign_keys=ON;", nullptr, nullptr, &errMsg);
@@ -1998,6 +1998,14 @@ bool SqliteStorage::ApplyLimits(std::uint32_t newMaxCount,
         DeleteManagedFilesLocked(removedRelpaths);
     }
     return true;
+}
+
+void SqliteStorage::SetBusyTimeoutMs(int timeoutMs) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    busyTimeoutMs_ = (timeoutMs >= 0) ? timeoutMs : 0;
+    if (db_ != nullptr) {
+        sqlite3_busy_timeout(db_, busyTimeoutMs_);
+    }
 }
 
 int SqliteStorage::GetSchemaVersion() {

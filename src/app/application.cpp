@@ -385,6 +385,9 @@ clipboard::PasteOutcome Application::CommitClip(std::int64_t clipId, bool autoPa
         }
         const clipboard::PasteOutcome outcome =
             monitor_->WriteTextAndOptionallyPaste(itemOpt->body, targetWindow, autoPaste);
+        if (outcome == clipboard::PasteOutcome::CopiedManualPasteRequired) {
+            trayIcon_.ShowBalloon("QuickClip", "已写回剪贴板，受目标窗口权限或焦点限制请手动按 Ctrl+V 粘贴", false);
+        }
         if (outcome != clipboard::PasteOutcome::WriteFailed) {
             storage_.ReleaseActiveClipboardAssets();
         } else if (autoPaste) {
@@ -430,6 +433,9 @@ clipboard::PasteOutcome Application::CommitClip(std::int64_t clipId, bool autoPa
         }
         const clipboard::PasteOutcome outcome =
             monitor_->WriteImageAndOptionallyPaste(rawImageBytes, *fmtOpt, targetWindow, autoPaste);
+        if (outcome == clipboard::PasteOutcome::CopiedManualPasteRequired) {
+            trayIcon_.ShowBalloon("QuickClip", "已写回原图到剪贴板，受目标窗口权限或焦点限制请手动按 Ctrl+V 粘贴", false);
+        }
         if (outcome != clipboard::PasteOutcome::WriteFailed) {
             storage_.ReleaseActiveClipboardAssets();
         } else if (autoPaste) {
@@ -461,6 +467,9 @@ clipboard::PasteOutcome Application::CommitClip(std::int64_t clipId, bool autoPa
         }
         const clipboard::PasteOutcome outcome =
             monitor_->WriteFilesAndOptionallyPaste(snapshotPaths, targetWindow, autoPaste);
+        if (outcome == clipboard::PasteOutcome::CopiedManualPasteRequired) {
+            trayIcon_.ShowBalloon("QuickClip", "已写回文件到剪贴板，受目标窗口权限或焦点限制请手动按 Ctrl+V 粘贴", false);
+        }
         if (outcome == clipboard::PasteOutcome::WriteFailed) {
             storage_.ReleaseActiveClipboardAssets();
             if (autoPaste) {

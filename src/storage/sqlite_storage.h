@@ -296,6 +296,13 @@ public:
     bool ApplyLimits(std::uint32_t newMaxCount, std::uint64_t newMaxBytes, std::uint64_t& outEvictedCount);
 
     /**
+     * @brief 设置 SQLite 锁等待超时时间（毫秒，默认 3000ms）
+     *
+     * @param timeoutMs 超时毫秒数（>= 0）
+     */
+    void SetBusyTimeoutMs(int timeoutMs) noexcept;
+
+    /**
      * @brief 获取当前数据库 user_version 版本号
      *
      * @return int 数据库架构版本号
@@ -412,6 +419,8 @@ private:
     mutable std::mutex mutex_;
     /** SQLite3 原生连接句柄 */
     sqlite3* db_ = nullptr;
+    /** SQLite 锁等待超时时间（毫秒） */
+    int busyTimeoutMs_ = 3000;
     /** 是否处于极端异常后的内存临时降级模式 */
     bool memoryFallbackMode_ = false;
     /** 受管缓存根目录（%AppData%\QuickClip\cache） */

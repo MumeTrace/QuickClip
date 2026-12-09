@@ -54,3 +54,19 @@ add_executable(test_file
 target_include_directories(test_file PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(test_file PRIVATE quickclip_core)
 add_test(NAME quickclip.modules.file COMMAND test_file)
+
+# 7. 第五阶段全链路集成、异常注入与边界容错测试
+add_executable(test_phase5_integration
+    integration/test_phase5_integration.cpp
+)
+target_include_directories(test_phase5_integration PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase5_integration PRIVATE quickclip_platform)
+add_test(NAME quickclip.integration.phase5 COMMAND test_phase5_integration)
+
+# 8. 第五阶段性能压测、内存/句柄稳定性与隐私零残留专项测试
+add_executable(test_phase5_perf_privacy
+    integration/test_phase5_perf_privacy.cpp
+)
+target_include_directories(test_phase5_perf_privacy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase5_perf_privacy PRIVATE quickclip_core psapi)
+add_test(NAME quickclip.integration.perf_privacy COMMAND test_phase5_perf_privacy)

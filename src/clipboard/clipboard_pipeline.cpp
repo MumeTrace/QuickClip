@@ -328,10 +328,11 @@ void ClipboardPipeline::ProcessTextTask(const TextCaptureTask& task) {
             maxHistoryCount,
             maxCacheBytes,
             maxTextBytes);
-    } catch (const core::StorageException& ex) {
+    } catch (const core::DiskSpaceException& ex) {
         core::Logger::Instance().Log(
             core::LogLevel::Error,
             {"storage", core::ErrorCodeToString(ex.Code()), -1, 1});
+        // 磁盘满等严重持久化故障时切换内存临时降级，避免崩溃
         if (!storage_.IsMemoryFallbackMode()) {
             storage_.EnableMemoryFallback();
             upsertResult = storage_.UpsertText(
@@ -343,6 +344,12 @@ void ClipboardPipeline::ProcessTextTask(const TextCaptureTask& task) {
         } else {
             return;
         }
+    } catch (const core::StorageException& ex) {
+        // 短暂写锁超时等可恢复异常不关闭磁盘数据库，记录原因码并保留后续持久化恢复能力
+        core::Logger::Instance().Log(
+            core::LogLevel::Error,
+            {"storage", core::ErrorCodeToString(ex.Code()), -1, 1});
+        return;
     }
 
     if (upsertResult.status == storage::UpsertStatus::RejectedPinnedFull) {
@@ -428,7 +435,7 @@ void ClipboardPipeline::ProcessImageTask(const ImageCaptureTask& task) {
             maxHistoryCount,
             maxCacheBytes,
             maxImageBytes);
-    } catch (const core::StorageException& ex) {
+    } catch (const core::DiskSpaceException& ex) {
         core::Logger::Instance().Log(
             core::LogLevel::Error,
             {"storage", core::ErrorCodeToString(ex.Code()), -1, 1});
@@ -445,6 +452,11 @@ void ClipboardPipeline::ProcessImageTask(const ImageCaptureTask& task) {
         } else {
             return;
         }
+    } catch (const core::StorageException& ex) {
+        core::Logger::Instance().Log(
+            core::LogLevel::Error,
+            {"storage", core::ErrorCodeToString(ex.Code()), -1, 1});
+        return;
     }
 
     if (upsertResult.status == storage::UpsertStatus::RejectedPinnedFull) {

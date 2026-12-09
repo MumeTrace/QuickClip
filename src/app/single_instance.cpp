@@ -27,17 +27,21 @@ UINT SingleInstanceGuard::ActivateWindowMessage() noexcept {
     return kMsg;
 }
 
-SingleInstanceGuard::SingleInstanceGuard() {
-    mutexHandle_ = CreateMutexW(nullptr, FALSE, kSingleInstanceMutexName);
+SingleInstanceGuard::SingleInstanceGuard(const wchar_t* customMutexName) {
+    const wchar_t* mutexName =
+        (customMutexName != nullptr && customMutexName[0] != L'\0') ? customMutexName : kSingleInstanceMutexName;
+    mutexHandle_ = CreateMutexW(nullptr, FALSE, mutexName);
     if (mutexHandle_ == nullptr) {
         throw core::AlreadyRunningException("Unable to create single-instance mutex");
     }
 
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        // 定位已有实例主窗口并通知其唤出，随后释放句柄并抛出多实例异常退出新进程
-        HWND existingHwnd = FindWindowW(kMainWindowClassName, nullptr);
-        if (existingHwnd != nullptr) {
-            PostMessageW(existingHwnd, ActivateWindowMessage(), 0, 0);
+        // 默认实例名时尝试唤出已有主窗口；自定义测试互斥量不干扰真实主窗口
+        if (customMutexName == nullptr) {
+            HWND existingHwnd = FindWindowW(kMainWindowClassName, nullptr);
+            if (existingHwnd != nullptr) {
+                PostMessageW(existingHwnd, ActivateWindowMessage(), 0, 0);
+            }
         }
         CloseHandle(mutexHandle_);
         mutexHandle_ = nullptr;

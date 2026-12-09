@@ -22,11 +22,12 @@ public:
     static constexpr wchar_t kMainWindowClassName[] = L"QuickClipMainWindowClass";
 
     /**
-     * @brief 构造并尝试抢占当前用户范围的单实例命名互斥量
+     * @brief 构造并尝试抢占单实例命名互斥量
      *
-     * @throws core::AlreadyRunningException 若同用户已存在运行中实例，唤出原实例后抛出该异常
+     * @param customMutexName 可选自定义互斥量名（为空时使用默认当前用户范围互斥量）
+     * @throws core::AlreadyRunningException 若已存在运行中实例，唤出原实例后抛出该异常
      */
-    SingleInstanceGuard();
+    explicit SingleInstanceGuard(const wchar_t* customMutexName = nullptr);
 
     /**
      * @brief 析构并释放命名互斥量句柄
