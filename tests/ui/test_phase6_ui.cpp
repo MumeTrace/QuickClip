@@ -287,9 +287,11 @@ QC_TEST(EventDrivenRenderSchedulerLowPowerAndDeviceRecovery) {
     // 2. 唤出后立即请求首帧及收敛帧，收敛结束后静止且无动画时返回 INFINITE（0 连续 Present）
     sched.SetVisible(true);
     QC_ASSERT_TRUE(sched.ShouldRenderNow(1000));
+    sched.BeginFrame();
     sched.OnFramePresented(1000);
     // 消耗剩余收敛帧
     while (sched.ShouldRenderNow(1016)) {
+        sched.BeginFrame();
         sched.OnFramePresented(1016);
     }
     const std::uint64_t settledCount = sched.PresentCount();
@@ -297,11 +299,24 @@ QC_TEST(EventDrivenRenderSchedulerLowPowerAndDeviceRecovery) {
     QC_ASSERT_FALSE(sched.ShouldRenderNow(2000));
     QC_ASSERT_EQ(RenderScheduler::kWaitInfinite, sched.ComputeWaitTimeoutMs(2000));
 
+    // 2.5 回归验证：帧渲染期间回调再次触发 MarkDirty()，本帧 OnFramePresented() 不得将其误清零
+    sched.MarkDirty();
+    QC_ASSERT_TRUE(sched.ShouldRenderNow(2100));
+    sched.BeginFrame();
+    sched.MarkDirty();  // 模拟 onRender 中点击按钮切换页面/改状态
+    sched.OnFramePresented(2100);
+    QC_ASSERT_TRUE(sched.ShouldRenderNow(2116));
+    QC_ASSERT_EQ(0U, sched.ComputeWaitTimeoutMs(2116));
+    sched.BeginFrame();
+    sched.OnFramePresented(2116);
+    QC_ASSERT_FALSE(sched.ShouldRenderNow(2200));
+
     // 3. 登记 Toast 到期时刻（5000ms），中间保持不重绘并精确返回剩余毫秒，到期后触发一帧
     sched.SetNextAnimationDeadlineMs(5000);
     QC_ASSERT_FALSE(sched.ShouldRenderNow(2500));
     QC_ASSERT_EQ(2500U, sched.ComputeWaitTimeoutMs(2500));
     QC_ASSERT_TRUE(sched.ShouldRenderNow(5000));
+    sched.BeginFrame();
     sched.OnFramePresented(5000);
     QC_ASSERT_EQ(RenderScheduler::kWaitInfinite, sched.ComputeWaitTimeoutMs(5100));
 
@@ -312,6 +327,7 @@ QC_TEST(EventDrivenRenderSchedulerLowPowerAndDeviceRecovery) {
     QC_ASSERT_EQ(RenderScheduler::kOccludedProbeIntervalMs, sched.ComputeWaitTimeoutMs(6000));
     sched.SetOccluded(false);
     QC_ASSERT_TRUE(sched.ShouldRenderNow(6200));
+    sched.BeginFrame();
     sched.OnFramePresented(6200);
 
     // 5. D3D11 设备丢失暂停提交，设备恢复后自动请求首帧

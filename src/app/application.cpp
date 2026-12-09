@@ -89,8 +89,12 @@ int Application::Run(HINSTANCE instance) {
     };
     uiActions.onTogglePause = [this]() { TogglePause(); };
     uiActions.onClearHistory = [this](bool includePinned) { ClearHistory(includePinned); };
-    uiActions.onOpenSettings = [this]() { ShowSettingsView(); };
-    uiActions.onHideWindow = [this]() { window_.Hide(); };
+    uiActions.onOpenSettings = [this]() {
+        window_.PostUiAction([this]() { ShowSettingsView(); });
+    };
+    uiActions.onHideWindow = [this]() {
+        window_.PostUiAction([this]() { window_.Hide(); });
+    };
     uiActions.onBeginDrag = [this]() { window_.BeginNativeDrag(); };
     uiActions.isPaused = [this]() { return privacyPolicy_.IsPaused(); };
     mainWindow_ = std::make_unique<ui::MainWindow>(storage_, std::move(uiActions));
@@ -114,7 +118,7 @@ int Application::Run(HINSTANCE instance) {
         return RebindHotkeys(false);
     };
     settingsActions.onChangeAppearance = [this](const ui::WindowAppearanceOptions& options) {
-        ApplyAppearanceOptions(options);
+        window_.PostUiAction([this, options]() { ApplyAppearanceOptions(options); });
     };
     settingsActions.onApplyWallpaper = [this](ui::WallpaperTarget target,
                                               const std::filesystem::path& newSourcePath,
@@ -124,12 +128,30 @@ int Application::Run(HINSTANCE instance) {
         return ApplyWindowWallpaper(target, newSourcePath, draft, outApplied, outError);
     };
     settingsActions.onClearWallpaper = [this](ui::WallpaperTarget target) { ClearWindowWallpaper(target); };
-    settingsActions.onBrowseLocalImage = [this](std::filesystem::path& outPath) {
-        return ui::WallpaperManager::BrowseLocalImageFile(window_.Handle(), outPath);
+    settingsActions.onRequestBrowseLocalImage = [this]() {
+        window_.PostUiAction([this]() {
+            if (!settingsWindow_) {
+                return;
+            }
+            settingsWindow_->SetNativeDialogOpen(true);
+            std::filesystem::path picked;
+            const bool selected = ui::WallpaperManager::BrowseLocalImageFile(window_.Handle(), picked);
+            settingsWindow_->SetNativeDialogOpen(false);
+            if (selected && !picked.empty()) {
+                settingsWindow_->SetDraftWallpaperSource(picked);
+            }
+            window_.RequestRedraw();
+        });
     };
-    settingsActions.onResetDefaults = [this]() { ResetDefaultSettings(); };
-    settingsActions.onBackToClipboard = [this]() { ShowClipboardView(); };
-    settingsActions.onHideWindow = [this]() { window_.Hide(); };
+    settingsActions.onResetDefaults = [this]() {
+        window_.PostUiAction([this]() { ResetDefaultSettings(); });
+    };
+    settingsActions.onBackToClipboard = [this]() {
+        window_.PostUiAction([this]() { ShowClipboardView(); });
+    };
+    settingsActions.onHideWindow = [this]() {
+        window_.PostUiAction([this]() { window_.Hide(); });
+    };
     settingsActions.onBeginDrag = [this]() { window_.BeginNativeDrag(); };
     settingsWindow_ = std::make_unique<ui::SettingsWindow>(storage_, std::move(settingsActions));
     settingsWindow_->SetWallpaperManager(wallpaperManager_.get());

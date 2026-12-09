@@ -17,6 +17,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 
 #include "core/models.h"
@@ -196,6 +197,11 @@ public:
     void RequestRedraw() noexcept;
 
     /**
+     * @brief 将视图切换、样式重建或原生文件对话框延后到当前帧结束后安全执行，避免在 ImGui 帧内重入窗口过程
+     */
+    void PostUiAction(std::function<void()> action);
+
+    /**
      * @brief 按逻辑像素尺寸调整主窗口大小（自动乘以当前 DPI 缩放并在工作区内夹紧）
      *
      * @param logicalWidth 目标逻辑宽度（96 DPI 下像素）
@@ -225,6 +231,8 @@ private:
     void ApplyWindowStyleAndFrame() noexcept;
     void ApplyWindowOpacity() noexcept;
     void RenderFrame(std::uint64_t nowMs);
+    void FlushPendingUiActions();
+    void ResetStuckMouseButtons() noexcept;
     void PositionWindowForShow() noexcept;
     static std::uint64_t NowMonotonicMs() noexcept;
 
@@ -257,6 +265,8 @@ private:
     UINT pendingResizeHeight_ = 0;
 
     RenderScheduler scheduler_;
+    /** 延后到单帧渲染完成后的安全主线程动作队列 */
+    std::deque<std::function<void()>> pendingUiActions_;
 };
 
 }  // namespace quickclip::ui

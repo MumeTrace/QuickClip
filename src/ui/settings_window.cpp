@@ -50,6 +50,12 @@ ImVec4 SurfaceWithAlpha(ImVec4 c, bool hasWallpaper, float alpha) noexcept {
     return c;
 }
 
+void DrawWrappedColoredText(const ImVec4& color, const char* text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
 void BeginArticleCard(const char* id, const UiThemePalette& palette, float dpiScale, bool hasWallpaper) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, SurfaceWithAlpha(palette.settingsCardBg, hasWallpaper, 0.88f));
     ImGui::PushStyleColor(ImGuiCol_Border, palette.settingsCardBorder);
@@ -183,6 +189,21 @@ void SettingsWindow::OpenDefaultTab() noexcept {
     dirty_ = true;
 }
 
+void SettingsWindow::SetDraftWallpaperSource(const std::filesystem::path& sourcePath) {
+    if (sourcePath.empty()) {
+        return;
+    }
+    draftSourcePath_ = sourcePath;
+    draftWallpaper_.centerX = 0.5f;
+    draftWallpaper_.centerY = 0.5f;
+    draftWallpaper_.zoom = 1.0f;
+    if (wallpaperManager_ != nullptr) {
+        wallpaperManager_->RequestDraftPreviewFile(draftSourcePath_);
+    }
+    feedbackMessage_ = "已载入待预览图片，调整裁剪后点击“应用壁纸”生效。";
+    feedbackIsError_ = false;
+}
+
 bool SettingsWindow::HasActiveModal() const noexcept {
     return nativeDialogOpen_ || activeModal_ != ConfirmModalKind::None || pendingModal_ != ConfirmModalKind::None;
 }
@@ -285,12 +306,12 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
     const float closeBtnReserve = ctx.borderless ? (34.0f * dpiScale) : 0.0f;
     const float rightStatusX = ImGui::GetWindowContentRegionMax().x - statusWidth - closeBtnReserve;
 
-    if (ctx.borderless && rightStatusX > ImGui::GetCursorPosX() + 20.0f * dpiScale) {
+    if (ctx.borderless) {
         ImGui::SameLine(0.0f, 8.0f * dpiScale);
-        const float dragW = rightStatusX - ImGui::GetCursorPosX() - 8.0f * dpiScale;
-        if (dragW > 12.0f) {
+        const float dragW = rightStatusX - ImGui::GetCursorPosX() - 10.0f * dpiScale;
+        if (dragW > 18.0f * dpiScale) {
             ImGui::InvisibleButton("##drag_bar_settings", ImVec2(dragW, 28.0f * dpiScale));
-            if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+            if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.0f)) {
                 if (actions_.onBeginDrag) {
                     actions_.onBeginDrag();
                 }
@@ -465,9 +486,9 @@ void SettingsWindow::RenderStorageTab(const UiThemePalette& palette, float dpiSc
     ImGui::PopStyleVar(1);
     ImGui::PopStyleColor(2);
 
-    ImGui::TextColored(palette.textMuted, "按最旧的非置顶记录优先清理；置顶记录不会被静默淘汰。");
+    DrawWrappedColoredText(palette.textMuted, "按最旧的非置顶记录优先清理；置顶记录不会被静默淘汰。");
     if (stats_.memoryFallbackMode) {
-        ImGui::TextColored(palette.dangerText, "当前处于内存临时降级模式（磁盘数据库异常，未覆盖原库）。");
+        DrawWrappedColoredText(palette.dangerText, "当前处于内存临时降级模式（磁盘数据库异常，未覆盖原库）。");
     }
     EndArticleCard(dpiScale);
 
@@ -531,13 +552,16 @@ void SettingsWindow::RenderStorageTab(const UiThemePalette& palette, float dpiSc
 void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette, float dpiScale, bool hasWallpaper) {
     BeginArticleCard("##card_wallpaper", palette, dpiScale, hasWallpaper);
     ImGui::TextColored(palette.textPrimary, "界面壁纸（双窗口独立裁剪与预览）");
-    ImGui::TextColored(palette.textMuted, "壁纸仅保存在本地外观资源目录，不进入历史库，清空历史不会删除壁纸。");
+    DrawWrappedColoredText(palette.textMuted, "壁纸仅保存在本地外观资源目录，不进入历史库，清空历史不会删除壁纸。");
     ImGui::Spacing();
 
-    // 1. 选择目标窗口（切换时丢弃未应用的草稿）
+    const float cardAvailW = ImGui::GetContentRegionAvail().x;
+
+    // 1. 选择目标窗口（切换时丢弃未应用的草稿），窄屏时按钮自动折行不溢出
     int targetIdx = (wallpaperTarget_ == WallpaperTarget::Clipboard) ? 0 : 1;
     static constexpr const char* kTargetLabels[2] = {"剪贴板窗口 (360×520)", "设置窗口 (780×580)"};
-    ImGui::SetNextItemWidth(220.0f * dpiScale);
+    const float comboW = std::min(210.0f * dpiScale, std::max(150.0f * dpiScale, cardAvailW - 100.0f * dpiScale));
+    ImGui::SetNextItemWidth(comboW);
     if (ImGui::Combo("目标窗口", &targetIdx, kTargetLabels, 2)) {
         const WallpaperTarget nextTarget = (targetIdx == 0) ? WallpaperTarget::Clipboard : WallpaperTarget::Settings;
         if (nextTarget != wallpaperTarget_) {
@@ -547,33 +571,28 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette, fl
         }
     }
 
-    ImGui::SameLine(0.0f, 10.0f * dpiScale);
+    const float pickBtnW = ImGui::CalcTextSize("选择本地图片…").x + 28.0f * dpiScale;
+    const float comboRowUsed = comboW + ImGui::CalcTextSize("目标窗口").x + 18.0f * dpiScale;
+    if (cardAvailW - comboRowUsed >= pickBtnW + 10.0f * dpiScale) {
+        ImGui::SameLine(0.0f, 10.0f * dpiScale);
+    }
     if (DrawOutlinedButton("选择本地图片…", palette, dpiScale, false, hasWallpaper)) {
-        if (actions_.onBrowseLocalImage) {
-            nativeDialogOpen_ = true;
-            std::filesystem::path picked;
-            const bool selected = actions_.onBrowseLocalImage(picked);
-            nativeDialogOpen_ = false;
-            if (selected && !picked.empty()) {
-                draftSourcePath_ = picked;
-                draftWallpaper_.centerX = 0.5f;
-                draftWallpaper_.centerY = 0.5f;
-                draftWallpaper_.zoom = 1.0f;
-                if (wallpaperManager_ != nullptr) {
-                    wallpaperManager_->RequestDraftPreviewFile(draftSourcePath_);
-                }
-                feedbackMessage_ = "已载入待预览图片，调整裁剪后点击“应用壁纸”生效。";
-                feedbackIsError_ = false;
-            }
+        if (actions_.onRequestBrowseLocalImage) {
+            actions_.onRequestBrowseLocalImage();
         }
     }
 
     ImGui::Spacing();
 
-    // 2. 实时按目标窗口比例预览（与实际窗口背景共用 ComputeCoverCropUv）
+    // 2. 实时按目标窗口真实画幅比例预览（与实际窗口背景共用 ComputeCoverCropUv）
     const bool isClipboardTarget = (wallpaperTarget_ == WallpaperTarget::Clipboard);
-    const float previewW = (isClipboardTarget ? 140.0f : 235.0f) * dpiScale;
-    const float previewH = (isClipboardTarget ? (140.0f * 520.0f / 360.0f) : (235.0f * 580.0f / 780.0f)) * dpiScale;
+    const float aspectRatio = isClipboardTarget ? (360.0f / 520.0f) : (780.0f / 580.0f);
+    const bool sideBySide = cardAvailW >= (430.0f * dpiScale);
+
+    float previewW = isClipboardTarget ? (168.0f * dpiScale) : (236.0f * dpiScale);
+    const float maxPreviewW = sideBySide ? (cardAvailW * 0.44f) : std::min(cardAvailW - 4.0f * dpiScale, 260.0f * dpiScale);
+    previewW = std::clamp(previewW, 128.0f * dpiScale, std::max(128.0f * dpiScale, maxPreviewW));
+    const float previewH = previewW / aspectRatio;
 
     WallpaperTextureView previewTex;
     if (wallpaperManager_ != nullptr) {
@@ -588,103 +607,150 @@ void SettingsWindow::RenderWallpaperEditorCard(const UiThemePalette& palette, fl
     const ImVec2 previewPos = ImGui::GetCursorScreenPos();
     const ImVec2 previewMax(previewPos.x + previewW, previewPos.y + previewH);
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float cornerR = 8.0f * dpiScale;
 
+    dl->PushClipRect(previewPos, previewMax, true);
     const bool drewWallpaper = WallpaperManager::DrawWallpaperWithScrim(
-        dl, previewPos, previewMax, previewTex, draftWallpaper_, palette, 8.0f * dpiScale);
+        dl, previewPos, previewMax, previewTex, draftWallpaper_, palette, cornerR);
     if (!drewWallpaper) {
         dl->AddRectFilled(
             previewPos,
             previewMax,
             ImGui::ColorConvertFloat4ToU32(isClipboardTarget ? palette.mainWindowBg : palette.settingsPageBg),
-            8.0f * dpiScale);
+            cornerR);
     }
 
-    // 叠加示意卡片与文字检查文字对比度，不把控件写入图片文件
+    // 在裁剪矩形内叠加自适应示意卡片与文字，确保文字与卡片均不超出预览边框
+    const float lineH = ImGui::GetTextLineHeight();
     const float pad = 10.0f * dpiScale;
-    const ImVec2 mockCardMin(previewPos.x + pad, previewPos.y + pad + 20.0f * dpiScale);
-    const ImVec2 mockCardMax(previewMax.x - pad, previewPos.y + pad + 62.0f * dpiScale);
-    ImVec4 mockCardBg = palette.cardBg;
-    mockCardBg.w = drewWallpaper ? 0.88f : 1.0f;
-    dl->AddRectFilled(mockCardMin, mockCardMax, ImGui::ColorConvertFloat4ToU32(mockCardBg), 5.0f * dpiScale);
-    dl->AddRect(mockCardMin, mockCardMax, ImGui::ColorConvertFloat4ToU32(palette.cardBorder), 5.0f * dpiScale);
+    const float titleY = previewPos.y + 8.0f * dpiScale;
+    const char* titleHint = isClipboardTarget ? "剪贴板预览" : "设置页预览";
+    dl->AddText(ImVec2(previewPos.x + pad, titleY), ImGui::ColorConvertFloat4ToU32(palette.textPrimary), titleHint);
 
-    const char* titleHint = isClipboardTarget ? "剪贴板预览" : "设置中心预览";
-    dl->AddText(ImVec2(previewPos.x + pad, previewPos.y + 8.0f * dpiScale),
-                ImGui::ColorConvertFloat4ToU32(palette.textPrimary),
-                titleHint);
-    dl->AddText(ImVec2(mockCardMin.x + 8.0f * dpiScale, mockCardMin.y + 8.0f * dpiScale),
-                ImGui::ColorConvertFloat4ToU32(palette.textPrimary),
-                "示例内容 · 对比度检查");
-    dl->AddText(ImVec2(mockCardMin.x + 8.0f * dpiScale, mockCardMin.y + 24.0f * dpiScale),
-                ImGui::ColorConvertFloat4ToU32(palette.textMuted),
-                drewWallpaper ? "预览与应用完全一致" : "当前为默认纯色背景");
+    const float cardTop = titleY + lineH + 6.0f * dpiScale;
+    const float cardInnerPad = 7.0f * dpiScale;
+    const float cardH = std::min(lineH * 2.0f + cardInnerPad * 2.0f + 4.0f * dpiScale, previewMax.y - cardTop - pad);
+    if (cardH > lineH + 8.0f * dpiScale) {
+        const ImVec2 mockCardMin(previewPos.x + pad, cardTop);
+        const ImVec2 mockCardMax(previewMax.x - pad, cardTop + cardH);
+        ImVec4 mockCardBg = palette.cardBg;
+        mockCardBg.w = drewWallpaper ? 0.88f : 1.0f;
+        dl->AddRectFilled(mockCardMin, mockCardMax, ImGui::ColorConvertFloat4ToU32(mockCardBg), 5.0f * dpiScale);
+        dl->AddRect(mockCardMin, mockCardMax, ImGui::ColorConvertFloat4ToU32(palette.cardBorder), 5.0f * dpiScale);
+
+        const float textWrapW = std::max(40.0f, (mockCardMax.x - mockCardMin.x) - cardInnerPad * 2.0f);
+        dl->PushClipRect(ImVec2(mockCardMin.x + 2.0f, mockCardMin.y + 2.0f),
+                         ImVec2(mockCardMax.x - 2.0f, mockCardMax.y - 2.0f),
+                         true);
+        dl->AddText(ImGui::GetFont(),
+                    ImGui::GetFontSize(),
+                    ImVec2(mockCardMin.x + cardInnerPad, mockCardMin.y + cardInnerPad),
+                    ImGui::ColorConvertFloat4ToU32(palette.textPrimary),
+                    "示例内容",
+                    nullptr,
+                    textWrapW);
+        dl->AddText(ImGui::GetFont(),
+                    ImGui::GetFontSize() * 0.90f,
+                    ImVec2(mockCardMin.x + cardInnerPad, mockCardMin.y + cardInnerPad + lineH + 2.0f * dpiScale),
+                    ImGui::ColorConvertFloat4ToU32(palette.textMuted),
+                    drewWallpaper ? "预览与应用一致" : "默认纯色背景",
+                    nullptr,
+                    textWrapW);
+        dl->PopClipRect();
+    }
 
     if (previewTex.failed && !previewTex.statusText.empty()) {
-        dl->AddText(ImVec2(previewPos.x + pad, previewMax.y - 24.0f * dpiScale),
+        dl->AddText(ImVec2(previewPos.x + pad, previewMax.y - lineH - 6.0f * dpiScale),
                     ImGui::ColorConvertFloat4ToU32(palette.dangerText),
                     "图片解码失败");
     }
+    dl->PopClipRect();
+    dl->AddRect(previewPos, previewMax, ImGui::ColorConvertFloat4ToU32(palette.brandBlue), cornerR, 0, 1.5f);
 
-    dl->AddRect(previewPos, previewMax, ImGui::ColorConvertFloat4ToU32(palette.brandBlue), 8.0f * dpiScale, 0, 1.5f);
-    ImGui::Dummy(ImVec2(previewW, previewH));
-
-    // 3. 裁剪参数与遮罩调节滑块（仅修改草稿）
-    ImGui::Spacing();
+    // 3. 宽窗并排放置裁剪控制区，窄窗上下排列
     const bool hasAnyImage = !draftSourcePath_.empty() || !AppliedWallpaperFor(wallpaperTarget_).fileName.empty();
-    ImGui::BeginDisabled(!hasAnyImage);
-    const float sliderW = 220.0f * dpiScale;
-    ImGui::SetNextItemWidth(sliderW);
-    ImGui::SliderFloat("缩放倍率", &draftWallpaper_.zoom, 1.0f, 4.0f, "%.2fx");
-    ImGui::SetNextItemWidth(sliderW);
-    ImGui::SliderFloat("水平裁剪中心", &draftWallpaper_.centerX, 0.0f, 1.0f, "%.2f");
-    ImGui::SetNextItemWidth(sliderW);
-    ImGui::SliderFloat("垂直裁剪中心", &draftWallpaper_.centerY, 0.0f, 1.0f, "%.2f");
-    ImGui::SetNextItemWidth(sliderW);
-    ImGui::SliderFloat("文字保护遮罩", &draftWallpaper_.scrimOpacity, 0.0f, 0.85f, "%.2f");
-    ImGui::EndDisabled();
-
-    ImGui::Spacing();
+    const bool targetHasSaved = !AppliedWallpaperFor(wallpaperTarget_).fileName.empty();
     const bool canApply = hasAnyImage && !previewTex.failed;
-    ImGui::BeginDisabled(!canApply);
-    if (DrawPrimaryButton("应用壁纸", palette, dpiScale)) {
-        if (actions_.onApplyWallpaper) {
-            core::WallpaperConfig applied;
-            std::string err;
-            if (actions_.onApplyWallpaper(wallpaperTarget_, draftSourcePath_, draftWallpaper_, applied, err)) {
-                AppliedWallpaperFor(wallpaperTarget_) = applied;
-                ResetWallpaperDraftFromTarget(wallpaperTarget_);
-                feedbackMessage_ = isClipboardTarget ? "已应用剪贴板窗口壁纸。" : "已应用设置窗口壁纸。";
-                feedbackIsError_ = false;
-            } else {
-                feedbackMessage_ = err.empty() ? "壁纸应用失败，原配置未改动。" : err;
-                feedbackIsError_ = true;
+
+    auto renderControls = [&]() {
+        const float ctrlAvailW = ImGui::GetContentRegionAvail().x;
+        const float sliderW = std::clamp(ctrlAvailW - 108.0f * dpiScale, 110.0f * dpiScale, 220.0f * dpiScale);
+
+        ImGui::BeginDisabled(!hasAnyImage);
+        ImGui::SetNextItemWidth(sliderW);
+        ImGui::SliderFloat("缩放倍率", &draftWallpaper_.zoom, 1.0f, 4.0f, "%.2fx");
+        ImGui::SetNextItemWidth(sliderW);
+        ImGui::SliderFloat("水平中心", &draftWallpaper_.centerX, 0.0f, 1.0f, "%.2f");
+        ImGui::SetNextItemWidth(sliderW);
+        ImGui::SliderFloat("垂直中心", &draftWallpaper_.centerY, 0.0f, 1.0f, "%.2f");
+        ImGui::SetNextItemWidth(sliderW);
+        ImGui::SliderFloat("保护遮罩", &draftWallpaper_.scrimOpacity, 0.0f, 0.85f, "%.2f");
+        ImGui::EndDisabled();
+
+        ImGui::Spacing();
+        DrawWrappedColoredText(
+            palette.textMuted,
+            hasAnyImage ? "拖动滑块实时预览裁剪与对比度，点击“应用壁纸”保存生效。"
+                        : "点击“选择本地图片…”载入 PNG/JPG/BMP/WEBP 作为当前窗口背景。");
+
+        ImGui::Spacing();
+        ImGui::BeginDisabled(!canApply);
+        if (DrawPrimaryButton("应用壁纸", palette, dpiScale)) {
+            if (actions_.onApplyWallpaper) {
+                core::WallpaperConfig applied;
+                std::string err;
+                if (actions_.onApplyWallpaper(wallpaperTarget_, draftSourcePath_, draftWallpaper_, applied, err)) {
+                    AppliedWallpaperFor(wallpaperTarget_) = applied;
+                    ResetWallpaperDraftFromTarget(wallpaperTarget_);
+                    feedbackMessage_ = isClipboardTarget ? "已应用剪贴板窗口壁纸。" : "已应用设置窗口壁纸。";
+                    feedbackIsError_ = false;
+                } else {
+                    feedbackMessage_ = err.empty() ? "壁纸应用失败，原配置未改动。" : err;
+                    feedbackIsError_ = true;
+                }
             }
         }
-    }
-    ImGui::EndDisabled();
+        ImGui::EndDisabled();
 
-    ImGui::SameLine(0.0f, 8.0f * dpiScale);
-    if (DrawOutlinedButton("取消修改", palette, dpiScale, false, hasWallpaper)) {
-        ResetWallpaperDraftFromTarget(wallpaperTarget_);
-        feedbackMessage_ = "已取消未应用的壁纸调整，原配置保持不变。";
-        feedbackIsError_ = false;
-    }
-
-    ImGui::SameLine(0.0f, 8.0f * dpiScale);
-    const bool targetHasSaved = !AppliedWallpaperFor(wallpaperTarget_).fileName.empty();
-    ImGui::BeginDisabled(!targetHasSaved);
-    if (DrawOutlinedButton("恢复当前窗口默认", palette, dpiScale, true, hasWallpaper)) {
-        if (actions_.onClearWallpaper) {
-            actions_.onClearWallpaper(wallpaperTarget_);
+        ImGui::SameLine(0.0f, 8.0f * dpiScale);
+        if (DrawOutlinedButton("取消修改", palette, dpiScale, false, hasWallpaper)) {
+            ResetWallpaperDraftFromTarget(wallpaperTarget_);
+            feedbackMessage_ = "已取消未应用的壁纸调整，原配置保持不变。";
+            feedbackIsError_ = false;
         }
-        AppliedWallpaperFor(wallpaperTarget_) = core::WallpaperConfig{};
-        ResetWallpaperDraftFromTarget(wallpaperTarget_);
-        feedbackMessage_ =
-            isClipboardTarget ? "已恢复剪贴板窗口默认背景（设置窗口壁纸不受影响）。"
-                              : "已恢复设置窗口默认背景（剪贴板窗口壁纸不受影响）。";
-        feedbackIsError_ = false;
+
+        const float resetBtnW = ImGui::CalcTextSize("恢复当前窗口默认").x + 28.0f * dpiScale;
+        const float rowRightLimit = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        const float remainingOnPrevRow = rowRightLimit - ImGui::GetItemRectMax().x;
+        if (remainingOnPrevRow >= resetBtnW + 8.0f * dpiScale) {
+            ImGui::SameLine(0.0f, 8.0f * dpiScale);
+        }
+        ImGui::BeginDisabled(!targetHasSaved);
+        if (DrawOutlinedButton("恢复当前窗口默认", palette, dpiScale, true, hasWallpaper)) {
+            if (actions_.onClearWallpaper) {
+                actions_.onClearWallpaper(wallpaperTarget_);
+            }
+            AppliedWallpaperFor(wallpaperTarget_) = core::WallpaperConfig{};
+            ResetWallpaperDraftFromTarget(wallpaperTarget_);
+            feedbackMessage_ =
+                isClipboardTarget ? "已恢复剪贴板窗口默认背景（设置窗口壁纸不受影响）。"
+                                  : "已恢复设置窗口默认背景（剪贴板窗口壁纸不受影响）。";
+            feedbackIsError_ = false;
+        }
+        ImGui::EndDisabled();
+    };
+
+    if (sideBySide) {
+        ImGui::Dummy(ImVec2(previewW, previewH));
+        ImGui::SameLine(0.0f, 16.0f * dpiScale);
+        ImGui::BeginGroup();
+        renderControls();
+        ImGui::EndGroup();
+    } else {
+        ImGui::Dummy(ImVec2(previewW, previewH));
+        ImGui::Spacing();
+        renderControls();
     }
-    ImGui::EndDisabled();
 
     EndArticleCard(dpiScale);
 }
@@ -698,29 +764,32 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     ImGui::TextColored(palette.textPrimary, "外观与窗口");
     ImGui::Spacing();
 
+    const float appearAvailW = ImGui::GetContentRegionAvail().x;
+    const float appearCtrlW = std::clamp(appearAvailW * 0.48f, 130.0f * dpiScale, 220.0f * dpiScale);
     bool appearanceChanged = false;
     int themeIdx = static_cast<int>(appearance_.themeMode);
     static constexpr const char* kThemeLabels[3] = {"跟随系统", "浅色主题", "深色主题"};
-    ImGui::SetNextItemWidth(180.0f * dpiScale);
+    ImGui::SetNextItemWidth(appearCtrlW);
     if (ImGui::Combo("主题配色", &themeIdx, kThemeLabels, 3)) {
         appearance_.themeMode = static_cast<core::ThemeMode>(themeIdx);
         appearanceChanged = true;
     }
 
     int posIdx = static_cast<int>(appearance_.positionMode);
-    static constexpr const char* kPosLabels[2] = {"跟随光标（边缘自动翻转）", "当前屏幕居中"};
-    ImGui::SetNextItemWidth(220.0f * dpiScale);
+    static constexpr const char* kPosLabels[2] = {"跟随光标（边缘翻转）", "当前屏幕居中"};
+    ImGui::SetNextItemWidth(appearCtrlW);
     if (ImGui::Combo("弹出位置", &posIdx, kPosLabels, 2)) {
         appearance_.positionMode = static_cast<core::WindowPositionMode>(posIdx);
         appearanceChanged = true;
     }
 
-    ImGui::SetNextItemWidth(220.0f * dpiScale);
+    ImGui::SetNextItemWidth(appearCtrlW);
     int opacityPct = static_cast<int>(std::lround(appearance_.windowOpacity * 100.0f));
-    if (ImGui::SliderInt("窗口不透明度（100% 关闭透明）", &opacityPct, 65, 100, "%d%%")) {
+    if (ImGui::SliderInt("窗口不透明度", &opacityPct, 65, 100, "%d%%")) {
         appearance_.windowOpacity = static_cast<float>(opacityPct) / 100.0f;
         appearanceChanged = true;
     }
+    DrawWrappedColoredText(palette.textMuted, "100% 时关闭透明效果；拖动滑块可即时预览半透明窗口。");
 
     if (ImGui::Checkbox("启用无边框窗口（保留顶栏拖动与关闭按钮）", &appearance_.borderlessWindow)) {
         appearanceChanged = true;
@@ -779,7 +848,7 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     }
 
     ImGui::Spacing();
-    ImGui::TextColored(palette.textMuted, "声明禁止历史的内容始终跳过。未标记的密码可能与普通文本无异，不按位数猜测密码。");
+    DrawWrappedColoredText(palette.textMuted, "声明禁止历史的内容始终跳过。未标记的密码可能与普通文本无异，不按位数猜测密码。");
     EndArticleCard(dpiScale);
 
     // 卡片 4：唤出方式
@@ -799,9 +868,9 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     const std::string activeLine = "当前生效热键：" + (activeHotkey_.empty() ? std::string("仅托盘入口") : activeHotkey_);
     ImGui::TextUnformatted(activeLine.c_str());
     if (!hotkeyNotice_.empty()) {
-        ImGui::TextColored(palette.textMuted, "%s", hotkeyNotice_.c_str());
+        DrawWrappedColoredText(palette.textMuted, hotkeyNotice_.c_str());
     }
-    ImGui::TextColored(palette.textMuted, "系统冲突时自动启用精准接管或备用组合，并始终保留系统托盘入口。");
+    DrawWrappedColoredText(palette.textMuted, "系统冲突时自动启用精准接管或备用组合，并始终保留系统托盘入口。");
     EndArticleCard(dpiScale);
 
     if (DrawOutlinedButton("恢复默认设置…", palette, dpiScale, false, hasWallpaper)) {
@@ -827,7 +896,7 @@ void SettingsWindow::RenderAboutTab(const UiThemePalette& palette, float dpiScal
         ImGui::TextColored(palette.textMuted, "热键状态：%s", hotkeyNotice_.c_str());
     }
     ImGui::Spacing();
-    ImGui::TextColored(palette.textMuted, "所有历史数据、缓存与界面壁纸均保存在用户目录，与安装目录分离，不上传云端。");
+    DrawWrappedColoredText(palette.textMuted, "所有历史数据、缓存与界面壁纸均保存在用户目录，与安装目录分离，不上传云端。");
     EndArticleCard(dpiScale);
 }
 

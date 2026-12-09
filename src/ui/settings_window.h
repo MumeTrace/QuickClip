@@ -54,8 +54,8 @@ struct SettingsActions {
         onApplyWallpaper;
     /** 仅恢复目标窗口为默认无壁纸（不影响另一个窗口） */
     std::function<void(WallpaperTarget target)> onClearWallpaper;
-    /** 弹出本地图片选择对话框 */
-    std::function<bool(std::filesystem::path& outPath)> onBrowseLocalImage;
+    /** 请求弹出本地图片选择对话框（在当前帧结束后由上层安全打开，选中后回调 SetDraftWallpaperSource） */
+    std::function<void()> onRequestBrowseLocalImage;
     /** 恢复默认设置（重置上限、隐私配置与快捷键，保留现有历史与用户壁纸） */
     std::function<void()> onResetDefaults;
     /** 返回主剪贴板历史列表视图 */
@@ -117,6 +117,16 @@ public:
      * @brief 打开设置页时默认切至“存储与上限”分类
      */
     void OpenDefaultTab() noexcept;
+
+    /**
+     * @brief 标记原生文件选择框的打开/关闭态（防止弹窗期间主窗口失焦隐藏）
+     */
+    void SetNativeDialogOpen(bool open) noexcept { nativeDialogOpen_ = open; }
+
+    /**
+     * @brief 接收用户在系统文件选择框中挑中的本地图片并更新壁纸草稿预览
+     */
+    void SetDraftWallpaperSource(const std::filesystem::path& sourcePath);
 
     /**
      * @brief 查询当前是否有模态确认框或原生文件选择框打开（用于防止窗口失焦误隐藏）

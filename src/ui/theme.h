@@ -217,8 +217,8 @@ public:
     static constexpr std::uint32_t kWaitInfinite = 0xFFFFFFFFU;
     /** 遮挡状态低频探测间隔（毫秒） */
     static constexpr std::uint32_t kOccludedProbeIntervalMs = 150U;
-    /** 输入后为确保悬停与弹窗状态收敛而补画的额外帧数 */
-    static constexpr std::uint32_t kPostInputSettleFrames = 2U;
+    /** 输入后为确保悬停、AutoResize 布局与弹窗状态收敛而补画的额外帧数 */
+    static constexpr std::uint32_t kPostInputSettleFrames = 4U;
 
     /**
      * @brief 更新窗口可见状态；变为可见时立即请求首帧
@@ -269,7 +269,12 @@ public:
     bool ShouldRenderNow(std::uint64_t nowMs) const noexcept;
 
     /**
-     * @brief 通知本帧已完成 Present，收敛脏标记与补帧计数
+     * @brief 在开始单帧渲染前消费当前脏标记（不抹除渲染过程中新产生的脏标记）
+     */
+    void BeginFrame() noexcept;
+
+    /**
+     * @brief 通知本帧已完成 Present，累加帧计数并递减收敛帧
      *
      * @param nowMs 当前单调时钟毫秒值
      */

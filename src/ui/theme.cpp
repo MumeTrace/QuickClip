@@ -570,9 +570,12 @@ bool RenderScheduler::ShouldRenderNow(std::uint64_t nowMs) const noexcept {
     return false;
 }
 
+void RenderScheduler::BeginFrame() noexcept {
+    dirty_ = false;
+}
+
 void RenderScheduler::OnFramePresented(std::uint64_t nowMs) noexcept {
     ++presentCount_;
-    dirty_ = false;
     if (settleFramesRemaining_ > 0U) {
         --settleFramesRemaining_;
     }

@@ -807,17 +807,16 @@ void MainWindow::Render(FrameRenderContext& ctx) {
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
 
-    // 顶栏空白拖拽条（无边框模式下拖动窗口跨屏移动）
+    /** 顶栏空白拖拽条（无边框模式下拖动窗口跨屏移动） */
     const float iconBtnW = 24.0f * dpiScale;
     const float rightIconsWidth = ctx.borderless ? (iconBtnW * 2.0f + 6.0f * dpiScale) : iconBtnW;
-    const float dragStartX = ImGui::GetCursorPosX();
     const float rightIconsStartX = ImGui::GetWindowContentRegionMax().x - rightIconsWidth;
-    if (ctx.borderless && rightIconsStartX > dragStartX + 16.0f * dpiScale) {
+    if (ctx.borderless) {
         ImGui::SameLine(0.0f, 4.0f * dpiScale);
-        const float dragW = rightIconsStartX - ImGui::GetCursorPosX() - 4.0f * dpiScale;
-        if (dragW > 10.0f) {
+        const float dragW = rightIconsStartX - ImGui::GetCursorPosX() - 6.0f * dpiScale;
+        if (dragW > 14.0f * dpiScale) {
             ImGui::InvisibleButton("##drag_bar_main", ImVec2(dragW, 24.0f * dpiScale));
-            if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+            if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.0f)) {
                 if (actions_.onBeginDrag) {
                     actions_.onBeginDrag();
                 }

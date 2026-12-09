@@ -28,7 +28,7 @@ namespace {
 
 constexpr int kDefaultLogicalWidth = 360;
 constexpr int kDefaultLogicalHeight = 520;
-constexpr int kResizeBorderPx = 6;
+constexpr int kResizeBorderPx = 4;
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 constexpr DWORD kDwmUseImmersiveDarkMode = 20;
@@ -268,11 +268,17 @@ int Dx11Window::RunMessageLoop() {
             RenderFrame(nowMs);
         }
 
+        // 在 ImGui 帧完全结束后安全执行延后动作（如视图切换、改变样式、原生选图对话框）
+        if (!pendingUiActions_.empty()) {
+            FlushPendingUiActions();
+            continue;
+        }
+
         // 5. 计算下一轮阻塞等待时长：静止且无动画/光标闪烁需求时为 INFINITE（零连续 Present）
         const std::uint32_t waitMs = scheduler_.ComputeWaitTimeoutMs(NowMonotonicMs());
-        if (waitMs > 0U) {
+        if (waitMs > 0U && PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE) == FALSE) {
             const DWORD timeout = (waitMs == RenderScheduler::kWaitInfinite) ? INFINITE : static_cast<DWORD>(waitMs);
-            MsgWaitForMultipleObjects(0, nullptr, FALSE, timeout, QS_ALLINPUT);
+            MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
     }
 
@@ -318,6 +324,8 @@ void Dx11Window::ShowAndFocus() {
     windowFocused_ = true;
     scheduler_.SetMinimized(false);
     scheduler_.SetVisible(true);
+    // 窗口原本已可见时（如历史页与设置页互切）同样补足输入收敛帧，确保 AutoResize 卡片完成定型
+    scheduler_.MarkInputEvent();
 }
 
 void Dx11Window::Hide() noexcept {
@@ -368,8 +376,48 @@ void Dx11Window::BeginNativeDrag() noexcept {
     if (hwnd_ == nullptr) {
         return;
     }
-    ReleaseCapture();
-    SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+    // 延后到当前 ImGui 帧结束之后再进入系统模态拖动，防止帧内重入及吞掉 WM_LBUTTONUP 锁死点击
+    PostUiAction([this]() {
+        if (hwnd_ == nullptr || !visible_) {
+            return;
+        }
+        ReleaseCapture();
+        SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        ResetStuckMouseButtons();
+        scheduler_.MarkInputEvent();
+    });
+}
+
+void Dx11Window::PostUiAction(std::function<void()> action) {
+    if (!action) {
+        return;
+    }
+    pendingUiActions_.push_back(std::move(action));
+    scheduler_.MarkInputEvent();
+}
+
+void Dx11Window::FlushPendingUiActions() {
+    while (!pendingUiActions_.empty()) {
+        auto action = std::move(pendingUiActions_.front());
+        pendingUiActions_.pop_front();
+        if (action) {
+            action();
+        }
+    }
+    // 原生对话框或窗口样式变更结束后，同步复位物理上已松开的鼠标按键，防止 ImGui 假卡住
+    ResetStuckMouseButtons();
+}
+
+void Dx11Window::ResetStuckMouseButtons() noexcept {
+    if (!imguiInitialized_ || hwnd_ == nullptr) {
+        return;
+    }
+    if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+        ImGui_ImplWin32_WndProcHandler(hwnd_, WM_LBUTTONUP, 0, 0);
+    }
+    if ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) == 0) {
+        ImGui_ImplWin32_WndProcHandler(hwnd_, WM_RBUTTONUP, 0, 0);
+    }
 }
 
 bool Dx11Window::IsVisible() const noexcept {
@@ -395,7 +443,7 @@ void Dx11Window::NotifyDataChanged() noexcept {
 }
 
 void Dx11Window::RequestRedraw() noexcept {
-    scheduler_.MarkDirty();
+    scheduler_.MarkInputEvent();
 }
 
 void Dx11Window::SetWindowSize(int logicalWidth, int logicalHeight) noexcept {
@@ -508,7 +556,7 @@ LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 GetWindowRect(hwnd, &rc);
                 const int x = GET_X_LPARAM(lParam);
                 const int y = GET_Y_LPARAM(lParam);
-                const int border = std::max(4, static_cast<int>(std::lround(static_cast<float>(kResizeBorderPx) * dpiScale_)));
+                const int border = kResizeBorderPx;
 
                 const bool left = (x >= rc.left && x < rc.left + border);
                 const bool right = (x < rc.right && x >= rc.right - border);
@@ -525,6 +573,12 @@ LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 if (bottom) return HTBOTTOM;
                 return HTCLIENT;
             }
+            break;
+
+        case WM_EXITSIZEMOVE:
+        case WM_CAPTURECHANGED:
+            ResetStuckMouseButtons();
+            scheduler_.MarkInputEvent();
             break;
 
         case WM_DPICHANGED: {
@@ -880,6 +934,9 @@ void Dx11Window::RenderFrame(std::uint64_t nowMs) {
         return;
     }
 
+    // 帧开始前消耗既有脏标记，确保渲染回调期间新触发的脏标记不会被帧末覆盖清零
+    scheduler_.BeginFrame();
+
     if (fontsNeedRebuild_) {
         LoadFontsForScale(dpiScale_);
         ImGui_ImplDX11_InvalidateDeviceObjects();
@@ -908,9 +965,16 @@ void Dx11Window::RenderFrame(std::uint64_t nowMs) {
         callbacks_.onRender(ctx);
     }
 
-    // 仅在窗口激活且存在文本输入光标时低频安排 530ms 光标闪烁；静止浏览时保持 0 定时重绘
+    // 仅在活跃拖动/文本光标闪烁/Toast 倒计时期间安排定时唤醒；静止浏览时保持 0 定时重绘
     std::uint64_t nextDeadline = ctx.requestedNextDeadlineMs;
-    if (windowFocused_ && ImGui::GetIO().WantTextInput && ImGui::IsAnyItemActive()) {
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool anyMouseDown = io.MouseDown[0] || io.MouseDown[1] || io.MouseDown[2];
+    if (windowFocused_ && anyMouseDown && ImGui::IsAnyItemActive()) {
+        const std::uint64_t dragDeadline = nowMs + 16ULL;
+        if (nextDeadline == 0ULL || dragDeadline < nextDeadline) {
+            nextDeadline = dragDeadline;
+        }
+    } else if (windowFocused_ && io.WantTextInput && ImGui::IsAnyItemActive()) {
         const std::uint64_t blinkDeadline = nowMs + 530ULL;
         if (nextDeadline == 0ULL || blinkDeadline < nextDeadline) {
             nextDeadline = blinkDeadline;
