@@ -1,82 +1,82 @@
 /**
  * @file dx11_window.cpp
- * @brief Win32 + DirectX 11 + Dear ImGui 宿主窗口与渲染循环实现
+ * @brief Win32 + DirectX 11 + Dear ImGui 宿主窗口与事件驱动按需渲染循环实现
  * @author MumeTrace
- * @date 2026-12-08
+ * @date 2026-12-09
  */
 
 #include "ui/dx11_window.h"
 
+#include <dwmapi.h>
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
+#include <windowsx.h>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 
 #include "app/single_instance.h"
 #include "core/logger.h"
 
-// Dear ImGui Win32 后端消息处理函数前向声明
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace quickclip::ui {
 
 namespace {
 
-/** 主窗口初始客户区宽度（逻辑像素） */
-constexpr int kDefaultWindowWidth = 360;
-/** 主窗口初始客户区高度（逻辑像素） */
-constexpr int kDefaultWindowHeight = 520;
+constexpr int kDefaultLogicalWidth = 360;
+constexpr int kDefaultLogicalHeight = 520;
+constexpr int kResizeBorderPx = 6;
+
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+constexpr DWORD kDwmUseImmersiveDarkMode = 20;
+#else
+constexpr DWORD kDwmUseImmersiveDarkMode = DWMWA_USE_IMMERSIVE_DARK_MODE;
+#endif
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+constexpr DWORD kDwmWindowCornerPreference = 33;
+constexpr DWORD kDwmCornerDoNotRound = 1;
+constexpr DWORD kDwmCornerRound = 2;
+#else
+constexpr DWORD kDwmWindowCornerPreference = DWMWA_WINDOW_CORNER_PREFERENCE;
+constexpr DWORD kDwmCornerDoNotRound = DWMWCP_DONOTROUND;
+constexpr DWORD kDwmCornerRound = DWMWCP_ROUND;
+#endif
 
 /**
- * @brief 初始化 Dear ImGui 全局基础视觉样式（圆角、间距、滚动条与浅色主题基底）
+ * @brief 读取目标窗口的实时 DPI，若系统不支持则回退 96
  */
-void ApplyPrototypeBaseStyle() {
-    ImGui::StyleColorsLight();
-    ImGuiStyle& style = ImGui::GetStyle();
+UINT QueryWindowDpi(HWND hwnd) noexcept {
+    if (hwnd != nullptr) {
+        const UINT dpi = GetDpiForWindow(hwnd);
+        if (dpi >= 72U && dpi <= 480U) {
+            return dpi;
+        }
+    }
+    return 96U;
+}
 
-    style.WindowPadding = ImVec2(10.0f, 10.0f);
-    style.FramePadding = ImVec2(10.0f, 6.0f);
-    style.CellPadding = ImVec2(6.0f, 4.0f);
-    style.ItemSpacing = ImVec2(8.0f, 8.0f);
-    style.ItemInnerSpacing = ImVec2(6.0f, 4.0f);
-    style.ScrollbarSize = 7.0f;
-    style.WindowBorderSize = 0.0f;
-    style.ChildBorderSize = 1.0f;
-    style.PopupBorderSize = 1.0f;
-    style.FrameBorderSize = 1.0f;
+/**
+ * @brief 根据逻辑尺寸、窗口样式与 DPI 计算包含非客户区的物理窗口像素尺寸
+ */
+SIZE ComputePhysicalWindowSize(int logicalW, int logicalH, DWORD style, DWORD exStyle, UINT dpi) noexcept {
+    const float scale = static_cast<float>(dpi) / 96.0f;
+    const int clientW = std::max(280, static_cast<int>(std::lround(static_cast<float>(logicalW) * scale)));
+    const int clientH = std::max(320, static_cast<int>(std::lround(static_cast<float>(logicalH) * scale)));
 
-    style.WindowRounding = 0.0f;
-    style.ChildRounding = 8.0f;
-    style.FrameRounding = 6.0f;
-    style.PopupRounding = 10.0f;
-    style.ScrollbarRounding = 4.0f;
-    style.GrabRounding = 4.0f;
+    if ((style & WS_CAPTION) == 0) {
+        // 无边框模式下 WM_NCCALCSIZE 让客户区占满整个外框，物理尺寸即客户区尺寸
+        return SIZE{clientW, clientH};
+    }
 
-    ImVec4* colors = style.Colors;
-    colors[ImGuiCol_Text] = ImVec4(0.098f, 0.204f, 0.275f, 1.00f);          // #193446
-    colors[ImGuiCol_TextDisabled] = ImVec4(0.325f, 0.420f, 0.475f, 1.00f);  // #536B79
-    colors[ImGuiCol_WindowBg] = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);      // #FFFFFF
-    colors[ImGuiCol_ChildBg] = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);       // #FFFFFF
-    colors[ImGuiCol_PopupBg] = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);       // #FFFFFF
-    colors[ImGuiCol_Border] = ImVec4(0.863f, 0.894f, 0.906f, 1.00f);        // #DCE4E7
-    colors[ImGuiCol_FrameBg] = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);       // #FFFFFF
-    colors[ImGuiCol_FrameBgHovered] = ImVec4(0.957f, 0.973f, 0.988f, 1.00f);
-    colors[ImGuiCol_FrameBgActive] = ImVec4(0.925f, 0.957f, 0.996f, 1.00f);
-    colors[ImGuiCol_Button] = ImVec4(1.000f, 1.000f, 1.000f, 1.00f);
-    colors[ImGuiCol_ButtonHovered] = ImVec4(0.933f, 0.961f, 0.996f, 1.00f);
-    colors[ImGuiCol_ButtonActive] = ImVec4(0.867f, 0.922f, 0.996f, 1.00f);
-    colors[ImGuiCol_Header] = ImVec4(0.918f, 0.953f, 1.000f, 1.00f);
-    colors[ImGuiCol_HeaderHovered] = ImVec4(0.949f, 0.973f, 1.000f, 1.00f);
-    colors[ImGuiCol_HeaderActive] = ImVec4(0.875f, 0.929f, 1.000f, 1.00f);
-    colors[ImGuiCol_CheckMark] = ImVec4(0.078f, 0.396f, 0.357f, 1.00f);     // #14655B
-    colors[ImGuiCol_ScrollbarBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
-    colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.871f, 0.878f, 0.886f, 1.00f); // #DEE0E2
-    colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.70f, 0.74f, 0.78f, 1.00f);
-    colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.55f, 0.60f, 0.65f, 1.00f);
-    colors[ImGuiCol_Separator] = ImVec4(0.812f, 0.855f, 0.878f, 1.00f);     // #CFDAE0
-    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.063f, 0.161f, 0.216f, 0.40f);  // #10293766
+    RECT rc{0, 0, clientW, clientH};
+    if (!AdjustWindowRectExForDpi(&rc, style, FALSE, exStyle, dpi)) {
+        AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+    }
+    return SIZE{rc.right - rc.left, rc.bottom - rc.top};
 }
 
 }  // namespace
@@ -85,9 +85,22 @@ Dx11Window::~Dx11Window() {
     Destroy();
 }
 
-bool Dx11Window::Create(HINSTANCE instance, WindowCallbacks callbacks) {
+std::uint64_t Dx11Window::NowMonotonicMs() noexcept {
+    return static_cast<std::uint64_t>(GetTickCount64());
+}
+
+bool Dx11Window::Create(HINSTANCE instance,
+                        WindowCallbacks callbacks,
+                        const WindowAppearanceOptions& initialAppearance) {
     instance_ = instance;
     callbacks_ = std::move(callbacks);
+    appearance_ = initialAppearance;
+    logicalWidth_ = kDefaultLogicalWidth;
+    logicalHeight_ = kDefaultLogicalHeight;
+
+    systemDark_ = DetectSystemDarkTheme();
+    highContrast_ = DetectSystemHighContrast();
+    palette_ = ResolveThemePalette(appearance_.themeMode, systemDark_, highContrast_);
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(WNDCLASSEXW);
@@ -101,10 +114,11 @@ bool Dx11Window::Create(HINSTANCE instance, WindowCallbacks callbacks) {
         return false;
     }
 
-    const DWORD style = WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX;
+    const DWORD style = appearance_.borderlessWindow
+                            ? (WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX)
+                            : (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX);
     const DWORD exStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-    RECT rc{0, 0, kDefaultWindowWidth, kDefaultWindowHeight};
-    AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+    const SIZE initSize = ComputePhysicalWindowSize(logicalWidth_, logicalHeight_, style, exStyle, 96U);
 
     hwnd_ = CreateWindowExW(
         exStyle,
@@ -113,8 +127,8 @@ bool Dx11Window::Create(HINSTANCE instance, WindowCallbacks callbacks) {
         style,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        rc.right - rc.left,
-        rc.bottom - rc.top,
+        initSize.cx,
+        initSize.cy,
         nullptr,
         nullptr,
         instance_,
@@ -124,6 +138,12 @@ bool Dx11Window::Create(HINSTANCE instance, WindowCallbacks callbacks) {
         return false;
     }
 
+    dpi_ = QueryWindowDpi(hwnd_);
+    dpiScale_ = static_cast<float>(dpi_) / 96.0f;
+
+    ApplyWindowStyleAndFrame();
+    ApplyWindowOpacity();
+
     if (!CreateDeviceD3D(hwnd_)) {
         Destroy();
         return false;
@@ -132,11 +152,13 @@ bool Dx11Window::Create(HINSTANCE instance, WindowCallbacks callbacks) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    // 禁用 ImGui 内置键盘焦点导航，由主界面统一接管方向键、Enter 与 Esc，避免错位焦点框和误触分类按钮
+    // 禁用 ImGui 内置键盘焦点导航，由主界面统一接管方向键、Enter 与 Esc
     io.IniFilename = nullptr;
 
-    ApplyPrototypeBaseStyle();
-    LoadFonts();
+    ApplyThemeToImGuiStyle(palette_, dpiScale_);
+    LoadFontsForScale(dpiScale_);
+    styleNeedsApply_ = false;
+    fontsNeedRebuild_ = false;
 
     if (!ImGui_ImplWin32_Init(hwnd_) || !ImGui_ImplDX11_Init(d3dDevice_, d3dDeviceContext_)) {
         Destroy();
@@ -146,6 +168,7 @@ bool Dx11Window::Create(HINSTANCE instance, WindowCallbacks callbacks) {
 
     ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
+    scheduler_.SetVisible(false);
     return true;
 }
 
@@ -164,6 +187,7 @@ void Dx11Window::Destroy() noexcept {
         hwnd_ = nullptr;
     }
     visible_ = false;
+    scheduler_.SetVisible(false);
 }
 
 int Dx11Window::RunMessageLoop() {
@@ -171,8 +195,9 @@ int Dx11Window::RunMessageLoop() {
     bool running = true;
 
     while (running) {
-        // 窗口隐藏时阻塞在 GetMessageW 上，避免后台空转与无意义 Present
-        if (!visible_) {
+        // 窗口隐藏或最小化时完全阻塞在 GetMessageW 上，0 忙轮询、0 Present
+        if (!visible_ || (hwnd_ != nullptr && IsIconic(hwnd_) != FALSE)) {
+            scheduler_.SetMinimized(hwnd_ != nullptr && IsIconic(hwnd_) != FALSE);
             const BOOL ret = GetMessageW(&msg, nullptr, 0, 0);
             if (ret <= 0) {
                 break;
@@ -182,7 +207,7 @@ int Dx11Window::RunMessageLoop() {
             continue;
         }
 
-        // 窗口可见时先排空当前队列消息，再执行单帧绘制
+        // 先排空本轮队列内的全部 Win32 消息，将连续输入/尺寸/数据变更合并到同一帧处理
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE) != FALSE) {
             if (msg.message == WM_QUIT) {
                 running = false;
@@ -196,22 +221,59 @@ int Dx11Window::RunMessageLoop() {
             break;
         }
 
-        if (!visible_) {
+        if (!visible_ || (hwnd_ != nullptr && IsIconic(hwnd_) != FALSE)) {
             continue;
         }
 
-        if (pendingResizeWidth_ != 0 && pendingResizeHeight_ != 0) {
-            CleanupRenderTarget();
-            swapChain_->ResizeBuffers(0, pendingResizeWidth_, pendingResizeHeight_, DXGI_FORMAT_UNKNOWN, 0);
-            pendingResizeWidth_ = 0;
-            pendingResizeHeight_ = 0;
-            CreateRenderTarget();
-            dirty_ = true;
+        // 1. D3D11 设备丢失时尝试自动重建并请求首帧，不中断监听与存储
+        if (scheduler_.IsDeviceLost()) {
+            if (!RecoverDeviceD3D()) {
+                MsgWaitForMultipleObjects(0, nullptr, FALSE, RenderScheduler::kOccludedProbeIntervalMs, QS_ALLINPUT);
+                continue;
+            }
         }
 
-        RenderFrame();
-        // 限制空闲时等待窗口消息（最多 33ms 响应光标闪烁），兼顾流畅与低功耗
-        MsgWaitForMultipleObjects(0, nullptr, FALSE, 33, QS_ALLINPUT);
+        // 2. 交换链处于遮挡态时仅低频探测恢复，不提交绘制帧
+        if (scheduler_.IsOccluded() && swapChain_ != nullptr) {
+            const HRESULT testHr = swapChain_->Present(0, DXGI_PRESENT_TEST);
+            if (testHr == DXGI_STATUS_OCCLUDED) {
+                MsgWaitForMultipleObjects(0, nullptr, FALSE, RenderScheduler::kOccludedProbeIntervalMs, QS_ALLINPUT);
+                continue;
+            }
+            if (testHr == DXGI_ERROR_DEVICE_REMOVED || testHr == DXGI_ERROR_DEVICE_RESET) {
+                scheduler_.OnDeviceLost();
+                continue;
+            }
+            scheduler_.SetOccluded(false);
+        }
+
+        // 3. 处理挂起的交换链尺寸调整
+        if (pendingResizeWidth_ != 0 && pendingResizeHeight_ != 0 && swapChain_ != nullptr) {
+            CleanupRenderTarget();
+            const HRESULT resizeHr = swapChain_->ResizeBuffers(
+                0, pendingResizeWidth_, pendingResizeHeight_, DXGI_FORMAT_UNKNOWN, 0);
+            pendingResizeWidth_ = 0;
+            pendingResizeHeight_ = 0;
+            if (resizeHr == DXGI_ERROR_DEVICE_REMOVED || resizeHr == DXGI_ERROR_DEVICE_RESET) {
+                scheduler_.OnDeviceLost();
+                continue;
+            }
+            CreateRenderTarget();
+            scheduler_.MarkDirty();
+        }
+
+        // 4. 仅在 dirty、输入收敛帧或动画到期时才执行 NewFrame -> Render -> Present
+        const std::uint64_t nowMs = NowMonotonicMs();
+        if (scheduler_.ShouldRenderNow(nowMs)) {
+            RenderFrame(nowMs);
+        }
+
+        // 5. 计算下一轮阻塞等待时长：静止且无动画/光标闪烁需求时为 INFINITE（零连续 Present）
+        const std::uint32_t waitMs = scheduler_.ComputeWaitTimeoutMs(NowMonotonicMs());
+        if (waitMs > 0U) {
+            const DWORD timeout = (waitMs == RenderScheduler::kWaitInfinite) ? INFINITE : static_cast<DWORD>(waitMs);
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, timeout, QS_ALLINPUT);
+        }
     }
 
     return static_cast<int>(msg.wParam);
@@ -236,7 +298,7 @@ void Dx11Window::ShowAndFocus() {
         callbacks_.onBeforeShow();
     }
 
-    PositionNearCursor();
+    PositionWindowForShow();
     ShowWindow(hwnd_, SW_SHOW);
 
     // 若因前台锁导致 SetForegroundWindow 首次失败，短时附着当前前台线程输入队列完成置前并立即分离
@@ -253,7 +315,9 @@ void Dx11Window::ShowAndFocus() {
     }
     SetActiveWindow(hwnd_);
     visible_ = true;
-    dirty_ = true;
+    windowFocused_ = true;
+    scheduler_.SetMinimized(false);
+    scheduler_.SetVisible(true);
 }
 
 void Dx11Window::Hide() noexcept {
@@ -265,7 +329,9 @@ void Dx11Window::Hide() noexcept {
     }
     ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
+    windowFocused_ = false;
     imeComposing_ = false;
+    scheduler_.SetVisible(false);
 }
 
 void Dx11Window::ToggleVisibility() {
@@ -274,6 +340,36 @@ void Dx11Window::ToggleVisibility() {
     } else {
         ShowAndFocus();
     }
+}
+
+void Dx11Window::ApplyAppearance(const WindowAppearanceOptions& options) noexcept {
+    const bool borderChanged = (appearance_.borderlessWindow != options.borderlessWindow);
+    const bool shadowChanged = (appearance_.enableWindowShadow != options.enableWindowShadow);
+    const bool opacityChanged = (std::fabs(appearance_.windowOpacity - options.windowOpacity) > 0.001f);
+    appearance_ = options;
+    appearance_.windowOpacity = std::clamp(appearance_.windowOpacity, 0.65f, 1.0f);
+
+    RefreshSystemThemeAndDwm();
+
+    if (hwnd_ != nullptr) {
+        if (borderChanged || shadowChanged) {
+            ApplyWindowStyleAndFrame();
+            SetWindowSize(logicalWidth_, logicalHeight_);
+        }
+        if (opacityChanged) {
+            ApplyWindowOpacity();
+        }
+    }
+    styleNeedsApply_ = true;
+    scheduler_.MarkDirty();
+}
+
+void Dx11Window::BeginNativeDrag() noexcept {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    ReleaseCapture();
+    SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
 }
 
 bool Dx11Window::IsVisible() const noexcept {
@@ -298,23 +394,37 @@ void Dx11Window::NotifyDataChanged() noexcept {
     }
 }
 
-void Dx11Window::SetWindowSize(int width, int height) noexcept {
+void Dx11Window::RequestRedraw() noexcept {
+    scheduler_.MarkDirty();
+}
+
+void Dx11Window::SetWindowSize(int logicalWidth, int logicalHeight) noexcept {
+    logicalWidth_ = std::max(280, logicalWidth);
+    logicalHeight_ = std::max(320, logicalHeight);
     if (hwnd_ == nullptr) {
         return;
     }
+
+    dpi_ = QueryWindowDpi(hwnd_);
+    dpiScale_ = static_cast<float>(dpi_) / 96.0f;
+
     const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
     const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
-    RECT rc{0, 0, width, height};
-    AdjustWindowRectEx(&rc, style, FALSE, exStyle);
-    SetWindowPos(
-        hwnd_,
-        nullptr,
-        0,
-        0,
-        rc.right - rc.left,
-        rc.bottom - rc.top,
-        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    dirty_ = true;
+    SIZE phys = ComputePhysicalWindowSize(logicalWidth_, logicalHeight_, style, exStyle, dpi_);
+
+    // 确保不超过当前所在显示器工作区尺寸
+    HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(MONITORINFO);
+    if (GetMonitorInfoW(monitor, &mi)) {
+        const int maxW = std::max(300, static_cast<int>(mi.rcWork.right - mi.rcWork.left - 16));
+        const int maxH = std::max(340, static_cast<int>(mi.rcWork.bottom - mi.rcWork.top - 16));
+        phys.cx = std::min<LONG>(phys.cx, maxW);
+        phys.cy = std::min<LONG>(phys.cy, maxH);
+    }
+
+    SetWindowPos(hwnd_, nullptr, 0, 0, phys.cx, phys.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    scheduler_.MarkDirty();
 }
 
 void Dx11Window::SetTitle(const wchar_t* title) noexcept {
@@ -342,39 +452,142 @@ LRESULT CALLBACK Dx11Window::WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     // 优先交由应用级回调处理全局热键、托盘、单实例激活等自定义消息
     if (callbacks_.onCustomMessage && callbacks_.onCustomMessage(msg, wParam, lParam)) {
-        dirty_ = true;
+        scheduler_.MarkDirty();
         return 0;
     }
 
     // 跟踪输入法组合状态，避免未提交前按 Enter 误触发粘贴
     if (msg == WM_IME_STARTCOMPOSITION) {
         imeComposing_ = true;
+        scheduler_.MarkInputEvent();
     } else if (msg == WM_IME_ENDCOMPOSITION) {
         imeComposing_ = false;
+        scheduler_.MarkInputEvent();
+    }
+
+    // 键鼠/滚轮/输入消息统一驱动事件渲染，合并同轮事件并补画收敛帧
+    switch (msg) {
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONUP:
+        case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
+        case WM_KEYDOWN:
+        case WM_KEYUP:
+        case WM_SYSKEYDOWN:
+        case WM_SYSKEYUP:
+        case WM_CHAR:
+        case WM_IME_COMPOSITION:
+        case WM_MOUSELEAVE:
+            scheduler_.MarkInputEvent();
+            break;
+        default:
+            break;
     }
 
     if (imguiInitialized_ && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam) != 0) {
-        dirty_ = true;
         return 1;
     }
 
     switch (msg) {
+        case WM_NCCALCSIZE:
+            // 无边框模式下移除标准非客户区边框，同时保留 WS_THICKFRAME 提供的圆角、阴影与缩放能力
+            if (appearance_.borderlessWindow && wParam == TRUE) {
+                return 0;
+            }
+            break;
+
+        case WM_NCHITTEST:
+            if (appearance_.borderlessWindow) {
+                RECT rc{};
+                GetWindowRect(hwnd, &rc);
+                const int x = GET_X_LPARAM(lParam);
+                const int y = GET_Y_LPARAM(lParam);
+                const int border = std::max(4, static_cast<int>(std::lround(static_cast<float>(kResizeBorderPx) * dpiScale_)));
+
+                const bool left = (x >= rc.left && x < rc.left + border);
+                const bool right = (x < rc.right && x >= rc.right - border);
+                const bool top = (y >= rc.top && y < rc.top + border);
+                const bool bottom = (y < rc.bottom && y >= rc.bottom - border);
+
+                if (top && left) return HTTOPLEFT;
+                if (top && right) return HTTOPRIGHT;
+                if (bottom && left) return HTBOTTOMLEFT;
+                if (bottom && right) return HTBOTTOMRIGHT;
+                if (left) return HTLEFT;
+                if (right) return HTRIGHT;
+                if (top) return HTTOP;
+                if (bottom) return HTBOTTOM;
+                return HTCLIENT;
+            }
+            break;
+
+        case WM_DPICHANGED: {
+            const UINT newDpi = HIWORD(wParam);
+            if (newDpi >= 72U && newDpi <= 480U) {
+                dpi_ = newDpi;
+                dpiScale_ = static_cast<float>(dpi_) / 96.0f;
+                fontsNeedRebuild_ = true;
+                styleNeedsApply_ = true;
+            }
+            if (lParam != 0) {
+                const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+                SetWindowPos(
+                    hwnd,
+                    nullptr,
+                    suggested->left,
+                    suggested->top,
+                    suggested->right - suggested->left,
+                    suggested->bottom - suggested->top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            scheduler_.MarkDirty();
+            return 0;
+        }
+
+        case WM_SETTINGCHANGE:
+        case WM_THEMECHANGED:
+            RefreshSystemThemeAndDwm();
+            styleNeedsApply_ = true;
+            scheduler_.MarkDirty();
+            return 0;
+
         case WM_SIZE:
-            if (wParam != SIZE_MINIMIZED) {
+            if (wParam == SIZE_MINIMIZED) {
+                scheduler_.SetMinimized(true);
+            } else {
+                scheduler_.SetMinimized(false);
                 pendingResizeWidth_ = static_cast<UINT>(LOWORD(lParam));
                 pendingResizeHeight_ = static_cast<UINT>(HIWORD(lParam));
-                dirty_ = true;
+                scheduler_.MarkDirty();
             }
             return 0;
+
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            BeginPaint(hwnd, &ps);
+            EndPaint(hwnd, &ps);
+            scheduler_.MarkDirty();
+            return 0;
+        }
 
         case WM_CLOSE:
             // 点击关闭按钮仅隐藏窗口，保持后台常驻监听
             Hide();
             return 0;
 
-        case WM_ACTIVATE:
-            if (LOWORD(wParam) == WA_INACTIVE && visible_) {
-                // 弹出确认弹窗或输入法组合期间不主动失焦隐藏
+        case WM_ACTIVATE: {
+            const bool active = (LOWORD(wParam) != WA_INACTIVE);
+            windowFocused_ = active;
+            scheduler_.MarkDirty();
+
+            if (!active && visible_) {
+                // 弹出确认弹窗、系统文件选择框或输入法组合期间不主动失焦隐藏
                 const bool modalOpen = callbacks_.hasActiveModal && callbacks_.hasActiveModal();
                 HWND newActive = reinterpret_cast<HWND>(lParam);
                 DWORD newPid = 0;
@@ -387,13 +600,15 @@ LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                 }
             }
             return 0;
+        }
 
         case kHistoryUpdatedMessage:
-            dirty_ = true;
+            scheduler_.MarkDirty();
             return 0;
 
         case WM_DESTROY:
             visible_ = false;
+            scheduler_.SetVisible(false);
             return 0;
 
         default:
@@ -437,7 +652,6 @@ bool Dx11Window::CreateDeviceD3D(HWND hwnd) {
         &d3dDeviceContext_);
 
     if (hr == DXGI_ERROR_UNSUPPORTED) {
-        // 无硬件加速环境（如虚拟机/远程桌面）自动回退 WARP 软件渲染
         hr = D3D11CreateDeviceAndSwapChain(
             nullptr,
             D3D_DRIVER_TYPE_WARP,
@@ -478,6 +692,42 @@ void Dx11Window::CleanupDeviceD3D() noexcept {
     }
 }
 
+bool Dx11Window::RecoverDeviceD3D() {
+    if (hwnd_ == nullptr) {
+        return false;
+    }
+
+    core::Logger::Instance().Log(core::LogLevel::Warn, {"ui", "D3D11_DEVICE_RECOVERING", -1, 1});
+
+    if (callbacks_.onDeviceLost) {
+        callbacks_.onDeviceLost();
+    }
+
+    if (imguiInitialized_) {
+        ImGui_ImplDX11_Shutdown();
+    }
+    CleanupDeviceD3D();
+
+    if (!CreateDeviceD3D(hwnd_)) {
+        return false;
+    }
+
+    if (imguiInitialized_) {
+        if (!ImGui_ImplDX11_Init(d3dDevice_, d3dDeviceContext_)) {
+            return false;
+        }
+        fontsNeedRebuild_ = true;
+    }
+
+    if (callbacks_.onDeviceRestored) {
+        callbacks_.onDeviceRestored(d3dDevice_);
+    }
+
+    scheduler_.OnDeviceRestored();
+    core::Logger::Instance().Log(core::LogLevel::Info, {"ui", "D3D11_DEVICE_RESTORED", -1, 1});
+    return true;
+}
+
 void Dx11Window::CreateRenderTarget() {
     if (swapChain_ == nullptr || d3dDevice_ == nullptr) {
         return;
@@ -496,54 +746,200 @@ void Dx11Window::CleanupRenderTarget() noexcept {
     }
 }
 
-void Dx11Window::LoadFonts() {
+void Dx11Window::LoadFontsForScale(float dpiScale) {
     ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
 
-    // 优先加载 Windows 系统自带中文字体，确保繁简中文与界面标签清晰显示
-    const std::filesystem::path candidates[] = {
+    const float fontPx = std::clamp(std::round(16.5f * dpiScale), 13.0f, 44.0f);
+
+    // 1. 优先加载中文清晰无衬线主字体（微软雅黑 / 黑体 / Segoe UI）
+    const std::filesystem::path primaryCandidates[] = {
         "C:/Windows/Fonts/msyh.ttc",
         "C:/Windows/Fonts/msyh.ttf",
         "C:/Windows/Fonts/simhei.ttf",
         "C:/Windows/Fonts/segoeui.ttf"
     };
 
-    for (const auto& fontPath : candidates) {
+    ImFont* loadedPrimary = nullptr;
+    for (const auto& fontPath : primaryCandidates) {
         std::error_code ec;
         if (std::filesystem::exists(fontPath, ec)) {
+            ImFontConfig cfg;
+            cfg.OversampleH = 2;
+            cfg.OversampleV = 1;
+            cfg.PixelSnapH = true;
             const std::string pathStr = fontPath.string();
-            if (io.Fonts->AddFontFromFileTTF(pathStr.c_str(), 18.0f, nullptr, io.Fonts->GetGlyphRangesChineseFull()) != nullptr) {
-                return;
+            loadedPrimary =
+                io.Fonts->AddFontFromFileTTF(pathStr.c_str(), fontPx, &cfg, io.Fonts->GetGlyphRangesChineseFull());
+            if (loadedPrimary != nullptr) {
+                break;
             }
         }
     }
 
-    io.Fonts->AddFontDefault();
+    if (loadedPrimary == nullptr) {
+        io.Fonts->AddFontDefault();
+        return;
+    }
+
+    // 2. 按脚本/符号区间合并西文箭头、几何图形与常用 UI 符号回退字体（不改变存储原文）
+    static const ImWchar kSymbolRanges[] = {
+        0x2010, 0x206F,  // 常规标点与不可见格式占位符号
+        0x2190, 0x21FF,  // 箭头
+        0x25A0, 0x25FF,  // 几何图形
+        0x2600, 0x27BF,  // 杂项与装饰符号
+        0
+    };
+    const std::filesystem::path symbolCandidates[] = {
+        "C:/Windows/Fonts/seguisym.ttf",
+        "C:/Windows/Fonts/segoeui.ttf"
+    };
+    for (const auto& symPath : symbolCandidates) {
+        std::error_code ec;
+        if (std::filesystem::exists(symPath, ec)) {
+            ImFontConfig mergeCfg;
+            mergeCfg.MergeMode = true;
+            mergeCfg.PixelSnapH = true;
+            mergeCfg.OversampleH = 2;
+            const std::string symStr = symPath.string();
+            if (io.Fonts->AddFontFromFileTTF(symStr.c_str(), fontPx, &mergeCfg, kSymbolRanges) != nullptr) {
+                break;
+            }
+        }
+    }
 }
 
-void Dx11Window::RenderFrame() {
+void Dx11Window::RefreshSystemThemeAndDwm() noexcept {
+    systemDark_ = DetectSystemDarkTheme();
+    highContrast_ = DetectSystemHighContrast();
+    palette_ = ResolveThemePalette(appearance_.themeMode, systemDark_, highContrast_);
+
+    if (hwnd_ != nullptr) {
+        const BOOL useDark = palette_.isDark ? TRUE : FALSE;
+        DwmSetWindowAttribute(hwnd_, kDwmUseImmersiveDarkMode, &useDark, sizeof(useDark));
+    }
+}
+
+void Dx11Window::ApplyWindowStyleAndFrame() noexcept {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+
+    const DWORD targetStyle = appearance_.borderlessWindow
+                                  ? (WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX)
+                                  : (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX);
+    const DWORD currentStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
+    const DWORD visibleBit = currentStyle & WS_VISIBLE;
+    if ((currentStyle & ~WS_VISIBLE) != targetStyle) {
+        SetWindowLongPtrW(hwnd_, GWL_STYLE, static_cast<LONG_PTR>(targetStyle | visibleBit));
+    }
+
+    const DWORD cornerPref = appearance_.enableWindowShadow ? kDwmCornerRound : kDwmCornerDoNotRound;
+    DwmSetWindowAttribute(hwnd_, kDwmWindowCornerPreference, &cornerPref, sizeof(cornerPref));
+
+    const MARGINS margins = (appearance_.borderlessWindow && appearance_.enableWindowShadow)
+                                ? MARGINS{1, 1, 1, 1}
+                                : MARGINS{0, 0, 0, 0};
+    DwmExtendFrameIntoClientArea(hwnd_, &margins);
+
+    const BOOL useDark = palette_.isDark ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd_, kDwmUseImmersiveDarkMode, &useDark, sizeof(useDark));
+
+    SetWindowPos(
+        hwnd_,
+        nullptr,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+void Dx11Window::ApplyWindowOpacity() noexcept {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+
+    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+    if (appearance_.windowOpacity >= 0.995f) {
+        if ((exStyle & WS_EX_LAYERED) != 0) {
+            SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, exStyle & ~WS_EX_LAYERED);
+        }
+        return;
+    }
+
+    if ((exStyle & WS_EX_LAYERED) == 0) {
+        SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, exStyle | WS_EX_LAYERED);
+    }
+    const BYTE alpha = static_cast<BYTE>(std::clamp(std::lround(appearance_.windowOpacity * 255.0f), 140L, 255L));
+    SetLayeredWindowAttributes(hwnd_, 0, alpha, LWA_ALPHA);
+}
+
+void Dx11Window::RenderFrame(std::uint64_t nowMs) {
     if (!imguiInitialized_ || swapChain_ == nullptr || mainRenderTargetView_ == nullptr) {
         return;
+    }
+
+    if (fontsNeedRebuild_) {
+        LoadFontsForScale(dpiScale_);
+        ImGui_ImplDX11_InvalidateDeviceObjects();
+        fontsNeedRebuild_ = false;
+        styleNeedsApply_ = true;
+    }
+    if (styleNeedsApply_) {
+        ApplyThemeToImGuiStyle(palette_, dpiScale_);
+        styleNeedsApply_ = false;
     }
 
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
 
+    FrameRenderContext ctx;
+    ctx.imeComposing = imeComposing_;
+    ctx.windowFocused = windowFocused_;
+    ctx.borderless = appearance_.borderlessWindow;
+    ctx.dpiScale = dpiScale_;
+    ctx.palette = &palette_;
+    ctx.nowMs = nowMs;
+    ctx.requestedNextDeadlineMs = 0;
+
     if (callbacks_.onRender) {
-        callbacks_.onRender(imeComposing_);
+        callbacks_.onRender(ctx);
     }
 
+    // 仅在窗口激活且存在文本输入光标时低频安排 530ms 光标闪烁；静止浏览时保持 0 定时重绘
+    std::uint64_t nextDeadline = ctx.requestedNextDeadlineMs;
+    if (windowFocused_ && ImGui::GetIO().WantTextInput && ImGui::IsAnyItemActive()) {
+        const std::uint64_t blinkDeadline = nowMs + 530ULL;
+        if (nextDeadline == 0ULL || blinkDeadline < nextDeadline) {
+            nextDeadline = blinkDeadline;
+        }
+    }
+    scheduler_.SetNextAnimationDeadlineMs(nextDeadline);
+
     ImGui::Render();
-    const float clearColor[4] = {0.96f, 0.97f, 0.98f, 1.00f};
+    const float clearColor[4] = {
+        palette_.mainWindowBg.x,
+        palette_.mainWindowBg.y,
+        palette_.mainWindowBg.z,
+        1.00f
+    };
     d3dDeviceContext_->OMSetRenderTargets(1, &mainRenderTargetView_, nullptr);
     d3dDeviceContext_->ClearRenderTargetView(mainRenderTargetView_, clearColor);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
-    swapChain_->Present(1, 0);
-    dirty_ = false;
+    const HRESULT presentHr = swapChain_->Present(1, 0);
+    if (presentHr == DXGI_STATUS_OCCLUDED) {
+        scheduler_.SetOccluded(true);
+    } else if (presentHr == DXGI_ERROR_DEVICE_REMOVED || presentHr == DXGI_ERROR_DEVICE_RESET) {
+        scheduler_.OnDeviceLost();
+    } else {
+        scheduler_.OnFramePresented(nowMs);
+    }
 }
 
-void Dx11Window::PositionNearCursor() noexcept {
+void Dx11Window::PositionWindowForShow() noexcept {
     POINT cursor{};
     GetCursorPos(&cursor);
 
@@ -554,26 +950,33 @@ void Dx11Window::PositionNearCursor() noexcept {
         return;
     }
 
-    RECT rect{};
-    GetWindowRect(hwnd_, &rect);
-    const int width = rect.right - rect.left;
-    const int height = rect.bottom - rect.top;
+    // 先依据目标显示器的工作区与当前 DPI 计算窗口物理尺寸（防止超宽/超高）
+    dpi_ = QueryWindowDpi(hwnd_);
+    dpiScale_ = static_cast<float>(dpi_) / 96.0f;
 
-    // 贴近光标弹出并在目标显示器工作区内夹紧防溢出，避开任务栏
-    int x = cursor.x + 12;
-    int y = cursor.y + 12;
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
+    const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
+    SIZE phys = ComputePhysicalWindowSize(logicalWidth_, logicalHeight_, style, exStyle, dpi_);
 
-    if (x + width > mi.rcWork.right) {
-        x = cursor.x - width - 12;
-    }
-    if (y + height > mi.rcWork.bottom) {
-        y = cursor.y - height - 12;
-    }
+    const int maxW = std::max(300, static_cast<int>(mi.rcWork.right - mi.rcWork.left - 16));
+    const int maxH = std::max(340, static_cast<int>(mi.rcWork.bottom - mi.rcWork.top - 16));
+    phys.cx = std::min<LONG>(phys.cx, maxW);
+    phys.cy = std::min<LONG>(phys.cy, maxH);
 
-    x = std::clamp(x, static_cast<int>(mi.rcWork.left), static_cast<int>(mi.rcWork.right - width));
-    y = std::clamp(y, static_cast<int>(mi.rcWork.top), static_cast<int>(mi.rcWork.bottom - height));
+    const int offsetPx = std::max(8, static_cast<int>(std::lround(12.0f * dpiScale_)));
+    const PopupWindowPoint pos = ComputePopupWindowPosition(
+        appearance_.positionMode,
+        cursor.x,
+        cursor.y,
+        mi.rcWork.left,
+        mi.rcWork.top,
+        mi.rcWork.right,
+        mi.rcWork.bottom,
+        phys.cx,
+        phys.cy,
+        offsetPx);
 
-    SetWindowPos(hwnd_, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(hwnd_, HWND_TOPMOST, pos.x, pos.y, phys.cx, phys.cy, SWP_NOACTIVATE);
 }
 
 }  // namespace quickclip::ui

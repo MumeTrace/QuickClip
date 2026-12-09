@@ -2,17 +2,19 @@
  * @file settings_window.h
  * @brief QuickClip 原生 ImGui 设置中心视图控制器
  * @details 设置中心视图与交互逻辑：
- *          - 宽窗口（>560px）左侧导航 + 右侧内容，窄窗口（<=560px）分类移至顶部；
+ *          - 宽窗口（>560px 逻辑宽）左侧导航 + 右侧内容，窄窗口（<=560px）分类移至顶部；
  *          - 顶部常驻记录状态（正在记录 / 已暂停），切换分类保留页内草稿；
- *          - 三大分类：存储与上限、设置（隐私/排除应用/热键/恢复默认）、关于。
+ *          - 接入浅色 / 深色 / 跟随系统 / 高对比度主题与设置窗口独立壁纸；
+ *          - 三大分类：存储与上限、设置（外观与窗口 / 双窗口壁纸裁剪预览 / 隐私 / 热键 / 恢复默认）、关于。
  * @author MumeTrace
- * @date 2026-12-08
+ * @date 2026-12-09
  */
 
 #pragma once
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -20,6 +22,8 @@
 
 #include "core/models.h"
 #include "storage/sqlite_storage.h"
+#include "ui/dx11_window.h"
+#include "ui/wallpaper_manager.h"
 
 namespace quickclip::ui {
 
@@ -39,10 +43,27 @@ struct SettingsActions {
     std::function<void(const std::vector<std::string>& apps)> onSetExcludedApps;
     /** 切换首选快捷键（如 "Win+V" / "Ctrl+Alt+V"），返回最新状态提示 */
     std::function<std::string(std::string_view primaryHotkey)> onChangePrimaryHotkey;
-    /** 恢复默认设置（重置上限、隐私配置与快捷键，保留现有历史） */
+    /** 应用窗口外观配置（主题、弹出定位、透明度、阴影圆角、无边框） */
+    std::function<void(const WindowAppearanceOptions& options)> onChangeAppearance;
+    /** 应用目标窗口壁纸与裁剪参数（返回是否成功与失败原因） */
+    std::function<bool(WallpaperTarget target,
+                       const std::filesystem::path& newSourcePath,
+                       const core::WallpaperConfig& draft,
+                       core::WallpaperConfig& outApplied,
+                       std::string& outError)>
+        onApplyWallpaper;
+    /** 仅恢复目标窗口为默认无壁纸（不影响另一个窗口） */
+    std::function<void(WallpaperTarget target)> onClearWallpaper;
+    /** 弹出本地图片选择对话框 */
+    std::function<bool(std::filesystem::path& outPath)> onBrowseLocalImage;
+    /** 恢复默认设置（重置上限、隐私配置与快捷键，保留现有历史与用户壁纸） */
     std::function<void()> onResetDefaults;
     /** 返回主剪贴板历史列表视图 */
     std::function<void()> onBackToClipboard;
+    /** 隐藏窗口（无边框关闭按钮） */
+    std::function<void()> onHideWindow;
+    /** 无边框顶栏拖拽回调 */
+    std::function<void()> onBeginDrag;
 };
 
 /**
@@ -51,7 +72,7 @@ struct SettingsActions {
 enum class SettingsTab {
     /** 存储与上限（默认打开） */
     StorageAndLimits = 0,
-    /** 设置（隐私、排除应用、快捷键、恢复默认） */
+    /** 设置（外观、双窗口壁纸、隐私、排除应用、快捷键、恢复默认） */
     GeneralAndPrivacy = 1,
     /** 关于 */
     About = 2
@@ -71,22 +92,19 @@ public:
     SettingsWindow(storage::SqliteStorage& storage, SettingsActions actions);
 
     /**
+     * @brief 绑定壁纸管理器（用于绘制设置窗背景与草稿实时预览）
+     */
+    void SetWallpaperManager(WallpaperManager* wallpaperManager) noexcept;
+
+    /**
      * @brief 从当前应用配置同步表单草稿值（打开设置或恢复默认后调用）
-     *
-     * @param config 当前应用配置
-     * @param activeHotkey 当前实际生效的热键
-     * @param hotkeyNotice 当前热键接管或冲突状态说明
      */
     void SyncFromConfig(const core::AppConfig& config,
                         std::string activeHotkey,
                         std::string hotkeyNotice);
 
     /**
-     * @brief 仅同步实时热键与暂停状态（不覆盖用户正在编辑的上限或排除应用草稿）
-     *
-     * @param paused 当前是否暂停
-     * @param activeHotkey 当前生效热键
-     * @param hotkeyNotice 当前热键状态说明
+     * @brief 仅同步实时热键与暂停状态（不覆盖用户正在编辑的上限或壁纸草稿）
      */
     void SyncLiveStatus(bool paused, std::string activeHotkey, std::string hotkeyNotice);
 
@@ -101,27 +119,23 @@ public:
     void OpenDefaultTab() noexcept;
 
     /**
-     * @brief 查询当前是否有模态确认框打开（用于防止窗口失焦误隐藏）
-     *
-     * @return true 正在显示二次确认框
+     * @brief 查询当前是否有模态确认框或原生文件选择框打开（用于防止窗口失焦误隐藏）
      */
     bool HasActiveModal() const noexcept;
 
     /**
      * @brief 渲染设置中心完整 ImGui 界面
+     *
+     * @param ctx 当前帧渲染上下文（主题、DPI、无边框与动画定时请求）
      */
-    void Render();
+    void Render(FrameRenderContext& ctx);
 
     /**
      * @brief 将多行排除应用文本解析为归一化且去重的进程名列表（每行一个进程名，供单测验证）
-     *
-     * @param multilineText 多行输入文本（支持 LF 或 CRLF）
-     * @return std::vector<std::string> 小写归一化且去重后的进程名列表
      */
     static std::vector<std::string> ParseExcludedAppsMultiline(std::string_view multilineText);
 
 private:
-    /** 二次确认模态框类型 */
     enum class ConfirmModalKind {
         None = 0,
         ApplyLimits = 1,
@@ -129,68 +143,56 @@ private:
         ResetDefaults = 3
     };
 
-    /**
-     * @brief 渲染“存储与上限”分类内容
-     */
-    void RenderStorageTab();
+    void ResetWallpaperDraftFromTarget(WallpaperTarget target);
+    const core::WallpaperConfig& AppliedWallpaperFor(WallpaperTarget target) const noexcept;
+    core::WallpaperConfig& AppliedWallpaperFor(WallpaperTarget target) noexcept;
 
-    /**
-     * @brief 渲染“设置”（隐私、排除应用、热键、恢复默认）分类内容
-     */
-    void RenderGeneralTab();
+    bool DrawCloseWindowButton(const UiThemePalette& palette, float dpiScale);
+    void RenderStorageTab(const UiThemePalette& palette, float dpiScale, bool hasWallpaper);
+    void RenderGeneralTab(const UiThemePalette& palette, float dpiScale, bool hasWallpaper);
+    void RenderWallpaperEditorCard(const UiThemePalette& palette, float dpiScale, bool hasWallpaper);
+    void RenderAboutTab(const UiThemePalette& palette, float dpiScale, bool hasWallpaper);
+    void RenderConfirmModal(const UiThemePalette& palette, float dpiScale);
 
-    /**
-     * @brief 渲染“关于”分类内容
-     */
-    void RenderAboutTab();
-
-    /**
-     * @brief 渲染统一的二次确认模态框
-     */
-    void RenderConfirmModal();
-
-    /** 存储层引用 */
     storage::SqliteStorage& storage_;
-    /** 业务交互回调 */
     SettingsActions actions_;
+    WallpaperManager* wallpaperManager_ = nullptr;
 
-    /** 当前激活分类（默认存储与上限） */
     SettingsTab activeTab_ = SettingsTab::StorageAndLimits;
-    /** 实时存储统计 */
     core::StorageStats stats_;
-    /** 是否需要刷新统计 */
     bool dirty_ = true;
 
-    /** 存储限额表单草稿：历史上限（条） */
     int draftMaxCount_ = static_cast<int>(core::kDefaultMaxHistoryCount);
-    /** 存储限额表单草稿：缓存配额（MiB） */
     int draftQuotaMiB_ = static_cast<int>(core::kDefaultMaxCacheBytes / (1024ULL * 1024ULL));
-    /** 当前已生效配额（MiB，用于进度条分母） */
     std::uint64_t appliedQuotaBytes_ = core::kDefaultMaxCacheBytes;
-    /** 清空历史是否同时删除置顶记录（默认关闭） */
     bool clearIncludePinned_ = false;
 
-    /** 实时暂停状态 */
     bool paused_ = false;
-    /** 实时严格模式开关 */
     bool strictMode_ = false;
-    /** 首选快捷键下标：0 = Win+V，1 = Ctrl+Alt+V */
     int primaryHotkeyIndex_ = 0;
-    /** 排除应用多行输入缓冲区 */
     std::array<char, 2048> excludedAppsBuffer_{};
-    /** 受管数据目录显示路径 */
     std::string dataDirDisplay_;
-    /** 当前生效热键文本 */
     std::string activeHotkey_;
-    /** 当前热键接管或冲突说明 */
     std::string hotkeyNotice_;
-    /** 操作反馈状态消息 */
     std::string feedbackMessage_;
+    bool feedbackIsError_ = false;
 
-    /** 待打开或当前活跃的确认弹窗类型 */
+    /** 外观与窗口实时配置 */
+    WindowAppearanceOptions appearance_{};
+    /** 两个窗口各自已生效的壁纸配置 */
+    core::WallpaperConfig appliedClipboardWallpaper_{};
+    core::WallpaperConfig appliedSettingsWallpaper_{};
+    /** 壁纸编辑器当前选中的目标窗口 */
+    WallpaperTarget wallpaperTarget_ = WallpaperTarget::Clipboard;
+    /** 正在编辑的临时草稿（取消或切换目标时丢弃，不覆盖已应用配置） */
+    core::WallpaperConfig draftWallpaper_{};
+    /** 用户在草稿中选中的新本地源图路径（未重新选图时为空） */
+    std::filesystem::path draftSourcePath_;
+    /** 是否正在打开原生文件选择对话框 */
+    bool nativeDialogOpen_ = false;
+
     ConfirmModalKind pendingModal_ = ConfirmModalKind::None;
     ConfirmModalKind activeModal_ = ConfirmModalKind::None;
-    /** 确认弹窗标题与说明正文 */
     std::string modalTitle_;
     std::string modalDetail_;
 };

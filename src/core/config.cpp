@@ -40,6 +40,63 @@ std::string TrimAscii(std::string_view input) {
     return std::string(input.substr(begin, end - begin));
 }
 
+/**
+ * @brief 校验壁纸文件名不包含路径穿越字符，只允许外观目录下的单级文件名
+ */
+bool IsSafeWallpaperFileName(std::string_view name) noexcept {
+    if (name.empty() || name.size() > 160U) {
+        return false;
+    }
+    if (name == "." || name == "..") {
+        return false;
+    }
+    for (const char ch : name) {
+        if (ch == '/' || ch == '\\' || ch == ':' || ch == '\0' || ch == '\r' || ch == '\n') {
+            return false;
+        }
+    }
+    return true;
+}
+
+const char* ThemeModeToConfigString(ThemeMode mode) noexcept {
+    switch (mode) {
+        case ThemeMode::Light:
+            return "light";
+        case ThemeMode::Dark:
+            return "dark";
+        case ThemeMode::System:
+        default:
+            return "system";
+    }
+}
+
+ThemeMode ThemeModeFromConfigString(std::string_view value) noexcept {
+    if (value == "light") {
+        return ThemeMode::Light;
+    }
+    if (value == "dark") {
+        return ThemeMode::Dark;
+    }
+    return ThemeMode::System;
+}
+
+const char* WindowPositionModeToConfigString(WindowPositionMode mode) noexcept {
+    switch (mode) {
+        case WindowPositionMode::ScreenCenter:
+            return "center";
+        case WindowPositionMode::NearCursor:
+        default:
+            return "cursor";
+    }
+}
+
+WindowPositionMode WindowPositionModeFromConfigString(std::string_view value) noexcept {
+    if (value == "center") {
+        return WindowPositionMode::ScreenCenter;
+    }
+    return WindowPositionMode::NearCursor;
+}
+
 }  // namespace
 
 std::filesystem::path ConfigManager::ResolveDefaultDataDir() {
@@ -136,6 +193,37 @@ AppConfig ConfigManager::Load(const std::filesystem::path& configFile,
                         config.excludedApps.push_back(normalized);
                     }
                 }
+            } else if (key == "theme_mode") {
+                config.themeMode = ThemeModeFromConfigString(value);
+            } else if (key == "window_position_mode") {
+                config.windowPositionMode = WindowPositionModeFromConfigString(value);
+            } else if (key == "window_opacity") {
+                const float parsed = std::stof(value);
+                config.windowOpacity = std::clamp(parsed, 0.65f, 1.0f);
+            } else if (key == "enable_window_shadow") {
+                config.enableWindowShadow = (value == "1" || value == "true");
+            } else if (key == "borderless_window") {
+                config.borderlessWindow = (value == "1" || value == "true");
+            } else if (key == "clipboard_wallpaper_file") {
+                config.clipboardWallpaper.fileName = IsSafeWallpaperFileName(value) ? value : std::string();
+            } else if (key == "clipboard_wallpaper_cx") {
+                config.clipboardWallpaper.centerX = std::clamp(std::stof(value), 0.0f, 1.0f);
+            } else if (key == "clipboard_wallpaper_cy") {
+                config.clipboardWallpaper.centerY = std::clamp(std::stof(value), 0.0f, 1.0f);
+            } else if (key == "clipboard_wallpaper_zoom") {
+                config.clipboardWallpaper.zoom = std::clamp(std::stof(value), 1.0f, 4.0f);
+            } else if (key == "clipboard_wallpaper_scrim") {
+                config.clipboardWallpaper.scrimOpacity = std::clamp(std::stof(value), 0.0f, 0.85f);
+            } else if (key == "settings_wallpaper_file") {
+                config.settingsWallpaper.fileName = IsSafeWallpaperFileName(value) ? value : std::string();
+            } else if (key == "settings_wallpaper_cx") {
+                config.settingsWallpaper.centerX = std::clamp(std::stof(value), 0.0f, 1.0f);
+            } else if (key == "settings_wallpaper_cy") {
+                config.settingsWallpaper.centerY = std::clamp(std::stof(value), 0.0f, 1.0f);
+            } else if (key == "settings_wallpaper_zoom") {
+                config.settingsWallpaper.zoom = std::clamp(std::stof(value), 1.0f, 4.0f);
+            } else if (key == "settings_wallpaper_scrim") {
+                config.settingsWallpaper.scrimOpacity = std::clamp(std::stof(value), 0.0f, 0.85f);
             }
         } catch (...) {
             // 单项配置格式非法时忽略该项并沿用默认值，防止配置损坏导致启动崩溃
@@ -178,6 +266,27 @@ bool ConfigManager::Save(const std::filesystem::path& configFile, const AppConfi
             ofs << NormalizeProcessName(config.excludedApps[i]);
         }
         ofs << "\n";
+        ofs << "theme_mode=" << ThemeModeToConfigString(config.themeMode) << "\n";
+        ofs << "window_position_mode=" << WindowPositionModeToConfigString(config.windowPositionMode) << "\n";
+        ofs << "window_opacity=" << std::clamp(config.windowOpacity, 0.65f, 1.0f) << "\n";
+        ofs << "enable_window_shadow=" << (config.enableWindowShadow ? "1" : "0") << "\n";
+        ofs << "borderless_window=" << (config.borderlessWindow ? "1" : "0") << "\n";
+        ofs << "clipboard_wallpaper_file="
+            << (IsSafeWallpaperFileName(config.clipboardWallpaper.fileName) ? config.clipboardWallpaper.fileName
+                                                                            : std::string())
+            << "\n";
+        ofs << "clipboard_wallpaper_cx=" << std::clamp(config.clipboardWallpaper.centerX, 0.0f, 1.0f) << "\n";
+        ofs << "clipboard_wallpaper_cy=" << std::clamp(config.clipboardWallpaper.centerY, 0.0f, 1.0f) << "\n";
+        ofs << "clipboard_wallpaper_zoom=" << std::clamp(config.clipboardWallpaper.zoom, 1.0f, 4.0f) << "\n";
+        ofs << "clipboard_wallpaper_scrim=" << std::clamp(config.clipboardWallpaper.scrimOpacity, 0.0f, 0.85f) << "\n";
+        ofs << "settings_wallpaper_file="
+            << (IsSafeWallpaperFileName(config.settingsWallpaper.fileName) ? config.settingsWallpaper.fileName
+                                                                           : std::string())
+            << "\n";
+        ofs << "settings_wallpaper_cx=" << std::clamp(config.settingsWallpaper.centerX, 0.0f, 1.0f) << "\n";
+        ofs << "settings_wallpaper_cy=" << std::clamp(config.settingsWallpaper.centerY, 0.0f, 1.0f) << "\n";
+        ofs << "settings_wallpaper_zoom=" << std::clamp(config.settingsWallpaper.zoom, 1.0f, 4.0f) << "\n";
+        ofs << "settings_wallpaper_scrim=" << std::clamp(config.settingsWallpaper.scrimOpacity, 0.0f, 0.85f) << "\n";
         ofs.flush();
         if (!ofs.good()) {
             return false;

@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(QuickClip
-    VERSION 1.4.2
+    VERSION 1.5.0
     DESCRIPTION "Lightweight Windows Clipboard History Manager"
     LANGUAGES C CXX
 )
@@ -114,6 +114,8 @@ target_link_libraries(quickclip_platform PUBLIC
 #    基于 Win32 + DirectX 11 + Dear ImGui 实现基础历史列表与交互
 # ------------------------------------------------------------------------------
 add_library(quickclip_ui STATIC
+    src/ui/theme.cpp
+    src/ui/wallpaper_manager.cpp
     src/ui/dx11_window.cpp
     src/ui/image_thumbnail_cache.cpp
     src/ui/main_window.cpp
@@ -130,6 +132,7 @@ target_link_libraries(quickclip_ui PUBLIC
     d3d11
     dxgi
     dwmapi
+    comdlg32
     imm32
 )
 

@@ -2,13 +2,13 @@
  * @file main_window.h
  * @brief 剪贴板主历史列表界面
  * @details 负责主窗口渲染与交互：
- *          1. 360x520 白底画布，右上角齿轮按钮进入设置中心；
- *          2. 顶部 4 个蓝色圆角分类标签（全部 / 文本 / 图片 / 文件）按类型筛选；
- *          3. 搜索栏与圆角历史卡片，控件 ID 与选区绑定记录 ID；
- *          4. 文本使用 TextUnformatted 按原数据绘制，摘要中的双向控制符已可见化；
- *          5. 输入法组合期间 Enter 不触发粘贴，单删后校准相邻选区，清空需二次确认。
+ *          1. 支持浅色 / 深色 / 跟随系统 / 高对比度主题与独立窗口壁纸（壁纸 -> 对比遮罩 -> 控件）；
+ *          2. 无边框顶栏拖拽、可点击关闭入口与激活焦点外框，右上角齿轮按钮进入设置中心；
+ *          3. 顶部 4 个等宽分类标签（全部 / 文本 / 图片 / 文件）与搜索过滤；
+ *          4. 控件 ID 与选区绑定稳定记录 ID，摘要按字素簇安全截断，支持详情预览浮窗；
+ *          5. 输入法组合期间 Enter 不触发粘贴，单删后校准相邻选区，脱敏轻提示自动消隐。
  * @author MumeTrace
- * @date 2026-12-08
+ * @date 2026-12-09
  */
 
 #pragma once
@@ -24,7 +24,9 @@
 #include "clipboard/win32_clipboard_monitor.h"
 #include "core/models.h"
 #include "storage/sqlite_storage.h"
+#include "ui/dx11_window.h"
 #include "ui/image_thumbnail_cache.h"
+#include "ui/wallpaper_manager.h"
 
 namespace quickclip::ui {
 
@@ -54,8 +56,10 @@ struct MainWindowActions {
     std::function<void(bool includePinned)> onClearHistory;
     /** 切换到设置中心界面 */
     std::function<void()> onOpenSettings;
-    /** 隐藏主窗口（Esc 或提交成功后调用） */
+    /** 隐藏主窗口（Esc、关闭按钮或提交成功后调用） */
     std::function<void()> onHideWindow;
+    /** 无边框顶栏拖拽窗口回调 */
+    std::function<void()> onBeginDrag;
     /** 查询当前是否已暂停监听 */
     std::function<bool()> isPaused;
 };
@@ -67,6 +71,8 @@ class MainWindow {
 public:
     /** 单页加载最大摘要条数 */
     static constexpr std::size_t kPageSize = 50;
+    /** 脱敏轻提示自动消隐时长（毫秒） */
+    static constexpr std::uint64_t kToastDurationMs = 3200ULL;
 
     /**
      * @brief 构造主历史界面视图控制器
@@ -78,10 +84,13 @@ public:
 
     /**
      * @brief 绑定按需图片缩略图纹理缓存（可选，不绑定时仅展示文字描述）
-     *
-     * @param thumbnailCache 缩略图缓存指针
      */
     void SetThumbnailCache(ImageThumbnailCache* thumbnailCache) noexcept;
+
+    /**
+     * @brief 绑定壁纸管理器与当前剪贴板窗口壁纸配置（可选）
+     */
+    void SetWallpaper(WallpaperManager* wallpaperManager, const core::WallpaperConfig& config);
 
     /**
      * @brief 标记需要从存储层重新刷新当前分页摘要与用量统计
@@ -102,121 +111,97 @@ public:
     void SetHotkeyStatus(std::string activeHotkey, std::string conflictNotice);
 
     /**
-     * @brief 显示一条仅含状态不含正文的脱敏轻提示
+     * @brief 显示一条仅含状态不含正文的脱敏轻提示（自动定时消隐）
      *
      * @param statusMessage 状态提示文案
+     * @param isWarning true 使用警告/错误语义色；false 使用常规提示色
      */
-    void ShowStatusBanner(std::string statusMessage);
+    void ShowStatusBanner(std::string statusMessage, bool isWarning = false);
 
     /**
-     * @brief 查询当前是否有模态确认框打开（用于防止失焦自动隐藏）
-     *
-     * @return true 正在显示确认弹窗
+     * @brief 查询当前是否有模态确认框或详情浮窗打开（用于防止失焦自动隐藏）
      */
     bool HasActiveModal() const noexcept;
 
     /**
+     * @brief 主动从存储层刷新列表摘要并按记录 ID 校准选区（亦供无窗口单元测试直接验证）
+     */
+    void SyncFromStorage();
+
+    /**
+     * @brief 设置搜索关键词并立即标记脏数据（供测试与外部交互使用）
+     */
+    void SetSearchQuery(std::string_view query);
+
+    /**
+     * @brief 设置当前选中记录稳定 ID（供测试验证选区稳定性）
+     */
+    void SelectClipById(std::int64_t clipId) noexcept { selectedClipId_ = clipId; }
+
+    /**
+     * @brief 获取当前稳定选中的记录 ID
+     */
+    std::int64_t SelectedClipId() const noexcept { return selectedClipId_; }
+
+    /**
+     * @brief 获取当前已加载的列表摘要条数
+     */
+    std::size_t LoadedItemCount() const noexcept { return items_.size(); }
+
+    /**
      * @brief 渲染主界面全量 ImGui 控件
      *
-     * @param imeComposing 当前是否处于输入法组合未提交态
+     * @param ctx 当前帧渲染上下文（主题、DPI、无边框与动画定时请求）
      */
-    void Render(bool imeComposing);
+    void Render(FrameRenderContext& ctx);
 
 private:
-    /**
-     * @brief 将当前分类标签转换为存储层类型筛选条件
-     *
-     * @return std::optional<core::ClipKind> 为空表示全部类型
-     */
     std::optional<core::ClipKind> CurrentKindFilter() const noexcept;
-
-    /**
-     * @brief 绘制右上角 24x24 齿轮设置按钮
-     *
-     * @return true 用户点击了设置图标
-     */
-    bool DrawSettingsGearButton();
-
-    /**
-     * @brief 绘制顶部 4 个等宽分类标签（全部 / 文本 / 图片 / 文件）
-     */
-    void DrawCategoryTabs();
-
-    /**
-     * @brief 绘制单张圆角历史记录卡片
-     *
-     * @param index 当前列表下标
-     * @param item 摘要记录实体
-     */
-    void DrawHistoryCard(std::size_t index, const core::ClipSummary& item);
-
-    /**
-     * @brief 重新查询当前分类、搜索条件与页码下的摘要列表，并保持稳定选区 ID
-     */
+    bool DrawSettingsGearButton(const UiThemePalette& palette, float dpiScale);
+    bool DrawCloseWindowButton(const UiThemePalette& palette, float dpiScale);
+    void DrawCategoryTabs(const UiThemePalette& palette, float dpiScale, bool hasWallpaper);
+    void DrawHistoryCard(std::size_t index,
+                         const core::ClipSummary& item,
+                         const UiThemePalette& palette,
+                         float dpiScale,
+                         bool hasWallpaper);
+    void OpenDetailPreview(std::int64_t clipId);
+    void DrawDetailPreviewPopup(const UiThemePalette& palette, float dpiScale);
     void RefreshData();
-
-    /**
-     * @brief 处理上下键、Enter、Esc 键盘导航逻辑
-     *
-     * @param imeComposing 是否处于输入法组合态
-     */
     void HandleKeyboardNavigation(bool imeComposing);
-
-    /**
-     * @brief 触发指定记录的写回与可选自动粘贴，并根据结果更新状态提示与窗口显隐
-     *
-     * @param clipId 目标记录稳定 ID
-     * @param autoPaste true 自动粘贴；false 仅复制
-     */
     void CommitSelection(std::int64_t clipId, bool autoPaste);
-
-    /**
-     * @brief 删除单条记录并立即将选区平滑校准到相邻记录
-     *
-     * @param index 当前列表内下标
-     */
     void DeleteItemAt(std::size_t index);
 
-    /** 存储层引用 */
     storage::SqliteStorage& storage_;
-    /** 界面动作回调 */
     MainWindowActions actions_;
-    /** 可选的图片缩略图纹理缓存（非拥有指针） */
     ImageThumbnailCache* thumbnailCache_ = nullptr;
-    /** 按需展开的文件组成员缓存（仅在用户点击展开时从存储加载，收起或删除时移除） */
+    WallpaperManager* wallpaperManager_ = nullptr;
+    core::WallpaperConfig wallpaperConfig_{};
     std::unordered_map<std::int64_t, std::vector<core::ClipAsset>> expandedFileMembers_;
 
-    /** 当前激活的分类筛选标签 */
     ClipCategoryTab activeTab_ = ClipCategoryTab::All;
-    /** 当前页摘要缓存 */
     std::vector<core::ClipSummary> items_;
-    /** 当前统计用量缓存 */
     core::StorageStats stats_;
-    /** 当前搜索框 UTF-8 缓冲区 */
     std::array<char, 256> searchBuffer_{};
-    /** 当前分页页码（从 0 开始） */
     std::size_t pageIndex_ = 0;
-    /** 稳定选中的记录 ID（0 表示无选中） */
     std::int64_t selectedClipId_ = 0;
-    /** 是否需要在下一帧将选中卡片滚动至可视区域 */
     bool scrollToSelected_ = false;
-    /** 是否需要重新拉取摘要 */
     bool dirty_ = true;
-    /** 是否需要在下一帧聚焦搜索框 */
     bool focusSearchNextFrame_ = false;
-    /** 是否正在请求弹出清空确认框 */
+
     bool openClearModalRequested_ = false;
-    /** 清空弹窗当前是否打开 */
     bool clearModalOpen_ = false;
-    /** 清空历史时是否同时删除置顶记录（默认关闭） */
     bool clearIncludePinned_ = false;
 
-    /** 当前生效热键文本 */
+    bool openDetailModalRequested_ = false;
+    bool detailModalOpen_ = false;
+    std::optional<core::ClipItem> detailPreviewItem_;
+
     std::string activeHotkey_;
-    /** 热键冲突或状态提示 */
     std::string hotkeyNotice_;
-    /** 最近一次操作的脱敏轻提示 */
     std::string statusBanner_;
+    bool statusBannerWarning_ = false;
+    std::uint64_t statusBannerExpireMs_ = 0;
 };
 
 }  // namespace quickclip::ui

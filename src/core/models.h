@@ -241,6 +241,46 @@ struct StorageStats {
 };
 
 /**
+ * @brief 界面主题模式
+ */
+enum class ThemeMode {
+    /** 跟随 Windows 系统浅/深色设置 */
+    System = 0,
+    /** 浅色主题 */
+    Light = 1,
+    /** 深色主题 */
+    Dark = 2
+};
+
+/**
+ * @brief 主窗口唤出定位策略
+ */
+enum class WindowPositionMode {
+    /** 跟随光标所在位置弹出（靠近边缘先翻转再夹紧） */
+    NearCursor = 0,
+    /** 在当前显示器工作区内居中弹出 */
+    ScreenCenter = 1
+};
+
+/**
+ * @brief 单个窗口的独立壁纸配置（仅保存受管外观目录内的相对文件名及归一化裁剪参数）
+ */
+struct WallpaperConfig {
+    /** 外观资源目录（appearance/）内的相对文件名，为空表示使用默认纯色背景 */
+    std::string fileName;
+    /** 归一化水平裁剪中心（[0.0, 1.0]，默认 0.5 居中） */
+    float centerX = 0.5f;
+    /** 归一化垂直裁剪中心（[0.0, 1.0]，默认 0.5 居中） */
+    float centerY = 0.5f;
+    /** 缩放倍率（[1.0, 4.0]，默认 1.0 等比覆盖） */
+    float zoom = 1.0f;
+    /** 增强文字对比度的底色遮罩不透明度（[0.0, 0.85]，默认 0.42） */
+    float scrimOpacity = 0.42f;
+
+    bool operator==(const WallpaperConfig& other) const noexcept = default;
+};
+
+/**
  * @brief 应用全局运行时配置模型
  */
 struct AppConfig {
@@ -268,6 +308,20 @@ struct AppConfig {
     std::string primaryHotkey = "Win+V";
     /** 冲突时回退的备用全局热键 */
     std::string fallbackHotkey = "Ctrl+Alt+V";
+    /** 界面主题模式（默认跟随系统） */
+    ThemeMode themeMode = ThemeMode::System;
+    /** 窗口唤出位置策略（默认跟随光标） */
+    WindowPositionMode windowPositionMode = WindowPositionMode::NearCursor;
+    /** 窗口整体不透明度（0.65 ~ 1.0，1.0 表示关闭透明） */
+    float windowOpacity = 1.0f;
+    /** 是否启用窗口圆角与阴影 */
+    bool enableWindowShadow = true;
+    /** 是否启用无边框样式（保留可拖拽顶栏与关闭按钮） */
+    bool borderlessWindow = true;
+    /** 剪贴板主窗口独立壁纸配置 */
+    WallpaperConfig clipboardWallpaper;
+    /** 设置中心窗口独立壁纸配置 */
+    WallpaperConfig settingsWallpaper;
     /** 受管数据根目录，默认 %AppData%\QuickClip\ */
     std::filesystem::path dataDir;
 };

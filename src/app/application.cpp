@@ -2,7 +2,7 @@
  * @file application.cpp
  * @brief QuickClip 应用程序总装与生命周期管理实现
  * @author MumeTrace
- * @date 2026-12-08
+ * @date 2026-12-09
  */
 
 #include "app/application.h"
@@ -15,13 +15,23 @@ namespace quickclip::app {
 
 namespace {
 
-/** 主剪贴板历史列表窗口默认客户区尺寸（360x520） */
-constexpr int kClipboardWindowWidth = 360;
-constexpr int kClipboardWindowHeight = 520;
+/** 主剪贴板历史列表窗口默认逻辑尺寸（360x520） */
+constexpr int kClipboardWindowLogicalWidth = 360;
+constexpr int kClipboardWindowLogicalHeight = 520;
 
-/** 设置中心窗口默认客户区尺寸（宽窗布局，大于 560px 折叠阈值） */
-constexpr int kSettingsWindowWidth = 760;
-constexpr int kSettingsWindowHeight = 540;
+/** 设置中心窗口默认逻辑尺寸（宽窗布局，大于 560 逻辑像素折叠阈值） */
+constexpr int kSettingsWindowLogicalWidth = 780;
+constexpr int kSettingsWindowLogicalHeight = 580;
+
+ui::WindowAppearanceOptions MakeAppearanceOptions(const core::AppConfig& config) noexcept {
+    ui::WindowAppearanceOptions opts;
+    opts.themeMode = config.themeMode;
+    opts.positionMode = config.windowPositionMode;
+    opts.windowOpacity = config.windowOpacity;
+    opts.enableWindowShadow = config.enableWindowShadow;
+    opts.borderlessWindow = config.borderlessWindow;
+    return opts;
+}
 
 }  // namespace
 
@@ -30,7 +40,7 @@ Application::~Application() {
 }
 
 int Application::Run(HINSTANCE instance) {
-    // 1. 最先执行单实例检测：若同用户已有实例在运行，唤醒原窗口并直接退出
+    // 1. 单实例检测：若同用户已有实例在运行，唤醒原窗口并直接退出
     try {
         singleInstance_ = std::make_unique<SingleInstanceGuard>();
     } catch (const core::AlreadyRunningException&) {
@@ -46,7 +56,7 @@ int Application::Run(HINSTANCE instance) {
     config_ = core::ConfigManager::Load(configFilePath_, dataDir);
     privacyPolicy_.UpdateFromConfig(config_);
 
-    // 3. 打开 SQLite 数据库并执行缓存孤儿对账；若数据库损坏或磁盘异常，保留原文件并降级为内存临时模式
+    // 3. 打开 SQLite 数据库并执行缓存孤儿对账；异常时保留原文件并降级为内存临时模式
     const std::filesystem::path dbPath = dataDir / "quickclip.db";
     try {
         storage_.Open(dbPath);
@@ -67,7 +77,12 @@ int Application::Run(HINSTANCE instance) {
 
     monitor_ = std::make_unique<clipboard::Win32ClipboardMonitor>(*pipeline_, privacyPolicy_);
 
-    // 5. 构建主历史列表视图控制器与设置中心视图控制器
+    // 5. 初始化独立外观壁纸管理器（位于 %AppData%\QuickClip\appearance\，与历史库解耦）
+    wallpaperManager_ = std::make_unique<ui::WallpaperManager>(
+        dataDir / "appearance", config_.maxImageBytes, config_.maxImagePixels);
+    wallpaperManager_->SetReadyCallback([this]() { window_.NotifyDataChanged(); });
+
+    // 6. 构建主历史列表视图控制器与设置中心视图控制器
     ui::MainWindowActions uiActions;
     uiActions.onCommitClip = [this](std::int64_t clipId, bool autoPaste) {
         return CommitClip(clipId, autoPaste);
@@ -76,11 +91,13 @@ int Application::Run(HINSTANCE instance) {
     uiActions.onClearHistory = [this](bool includePinned) { ClearHistory(includePinned); };
     uiActions.onOpenSettings = [this]() { ShowSettingsView(); };
     uiActions.onHideWindow = [this]() { window_.Hide(); };
+    uiActions.onBeginDrag = [this]() { window_.BeginNativeDrag(); };
     uiActions.isPaused = [this]() { return privacyPolicy_.IsPaused(); };
     mainWindow_ = std::make_unique<ui::MainWindow>(storage_, std::move(uiActions));
     thumbnailCache_ = std::make_unique<ui::ImageThumbnailCache>(storage_);
     thumbnailCache_->SetReadyCallback([this]() { window_.NotifyDataChanged(); });
     mainWindow_->SetThumbnailCache(thumbnailCache_.get());
+    mainWindow_->SetWallpaper(wallpaperManager_.get(), config_.clipboardWallpaper);
 
     ui::SettingsActions settingsActions;
     settingsActions.onApplyLimits = [this](std::uint32_t maxCount, std::uint64_t maxBytes, std::uint64_t& outEvicted) {
@@ -96,21 +113,41 @@ int Application::Run(HINSTANCE instance) {
         core::ConfigManager::Save(configFilePath_, config_);
         return RebindHotkeys(false);
     };
+    settingsActions.onChangeAppearance = [this](const ui::WindowAppearanceOptions& options) {
+        ApplyAppearanceOptions(options);
+    };
+    settingsActions.onApplyWallpaper = [this](ui::WallpaperTarget target,
+                                              const std::filesystem::path& newSourcePath,
+                                              const core::WallpaperConfig& draft,
+                                              core::WallpaperConfig& outApplied,
+                                              std::string& outError) {
+        return ApplyWindowWallpaper(target, newSourcePath, draft, outApplied, outError);
+    };
+    settingsActions.onClearWallpaper = [this](ui::WallpaperTarget target) { ClearWindowWallpaper(target); };
+    settingsActions.onBrowseLocalImage = [this](std::filesystem::path& outPath) {
+        return ui::WallpaperManager::BrowseLocalImageFile(window_.Handle(), outPath);
+    };
     settingsActions.onResetDefaults = [this]() { ResetDefaultSettings(); };
     settingsActions.onBackToClipboard = [this]() { ShowClipboardView(); };
+    settingsActions.onHideWindow = [this]() { window_.Hide(); };
+    settingsActions.onBeginDrag = [this]() { window_.BeginNativeDrag(); };
     settingsWindow_ = std::make_unique<ui::SettingsWindow>(storage_, std::move(settingsActions));
+    settingsWindow_->SetWallpaperManager(wallpaperManager_.get());
 
     ui::WindowCallbacks windowCallbacks;
-    windowCallbacks.onRender = [this](bool imeComposing) {
+    windowCallbacks.onRender = [this](ui::FrameRenderContext& ctx) {
         if (thumbnailCache_) {
             thumbnailCache_->PumpUploads(window_.Device());
         }
+        if (wallpaperManager_) {
+            wallpaperManager_->PumpUploads(window_.Device());
+        }
         if (showingSettings_) {
             if (settingsWindow_) {
-                settingsWindow_->Render();
+                settingsWindow_->Render(ctx);
             }
         } else if (mainWindow_) {
-            mainWindow_->Render(imeComposing);
+            mainWindow_->Render(ctx);
         }
     };
     windowCallbacks.onBeforeShow = [this]() {
@@ -135,6 +172,21 @@ int Application::Run(HINSTANCE instance) {
             return settingsWindow_ ? settingsWindow_->HasActiveModal() : false;
         }
         return mainWindow_ ? mainWindow_->HasActiveModal() : false;
+    };
+    windowCallbacks.onDeviceLost = [this]() {
+        // 设备丢失时仅释放 GPU 纹理，不改变已保存配置与磁盘文件
+        if (thumbnailCache_) {
+            thumbnailCache_->ClearGpuTextures();
+        }
+        if (wallpaperManager_) {
+            wallpaperManager_->ReleaseGpuResources();
+        }
+    };
+    windowCallbacks.onDeviceRestored = [this](ID3D11Device*) {
+        if (wallpaperManager_) {
+            wallpaperManager_->ReloadAfterDeviceRestored();
+        }
+        window_.NotifyDataChanged();
     };
     windowCallbacks.onCustomMessage = [this](UINT msg, WPARAM wParam, LPARAM lParam) -> bool {
         const bool isStandardHotkey =
@@ -164,23 +216,27 @@ int Application::Run(HINSTANCE instance) {
         return trayIcon_.HandleWindowMessage(msg, wParam, lParam);
     };
 
-    if (!window_.Create(instance, std::move(windowCallbacks))) {
+    if (!window_.Create(instance, std::move(windowCallbacks), MakeAppearanceOptions(config_))) {
         Shutdown();
         return 1;
     }
 
-    // 6. 绑定后台数据落盘通知 -> 唤醒界面刷新
+    // 7. 绑定后台数据落盘通知 -> 唤醒界面刷新
     pipeline_->SetHistoryChangedCallback([this](const storage::UpsertResult& result) {
         if (mainWindow_ && result.status == storage::UpsertStatus::RejectedPinnedFull) {
-            mainWindow_->ShowStatusBanner("置顶记录已占满上限，请取消部分置顶或调高限额");
+            mainWindow_->ShowStatusBanner("置顶记录已占满上限，请取消部分置顶或调高限额", true);
         }
         window_.NotifyDataChanged();
     });
 
-    // 7. 启动后台管线、缩略图解码线程、注册系统托盘、绑定全局热键与剪贴板监听
+    // 8. 启动后台管线、缩略图与壁纸解码线程、注册系统托盘、绑定全局热键与剪贴板监听
     pipeline_->Start();
     if (thumbnailCache_) {
         thumbnailCache_->Start();
+    }
+    if (wallpaperManager_) {
+        wallpaperManager_->Start();
+        wallpaperManager_->SyncFromConfig(config_.clipboardWallpaper, config_.settingsWallpaper);
     }
 
     TrayCallbacks trayCallbacks;
@@ -204,7 +260,7 @@ int Application::Run(HINSTANCE instance) {
     });
     monitor_->Start(instance, config_.maxTextBytes, config_.maxImageBytes, config_.maxFileGroupCount);
 
-    // 8. 进入主事件循环
+    // 9. 进入事件驱动主循环
     const int exitCode = window_.RunMessageLoop();
     Shutdown();
     return exitCode;
@@ -223,7 +279,7 @@ void Application::Shutdown() noexcept {
         monitor_.reset();
     }
 
-    // 2. 停止后台解码与缩略图工作线程
+    // 2. 停止后台解码、缩略图与壁纸工作线程，释放全部 GPU 纹理
     if (pipeline_) {
         pipeline_->Stop();
         pipeline_.reset();
@@ -232,6 +288,11 @@ void Application::Shutdown() noexcept {
         thumbnailCache_->Stop();
         thumbnailCache_->ClearGpuTextures();
         thumbnailCache_.reset();
+    }
+    if (wallpaperManager_) {
+        wallpaperManager_->Stop();
+        wallpaperManager_->ReleaseGpuResources();
+        wallpaperManager_.reset();
     }
 
     // 3. 注销热键、卸载低级键盘钩子并移除托盘图标
@@ -254,7 +315,7 @@ void Application::Shutdown() noexcept {
 void Application::ShowClipboardView() {
     showingSettings_ = false;
     window_.SetTitle(L"QuickClip 剪贴板历史");
-    window_.SetWindowSize(kClipboardWindowWidth, kClipboardWindowHeight);
+    window_.SetWindowSize(kClipboardWindowLogicalWidth, kClipboardWindowLogicalHeight);
     window_.ShowAndFocus();
 }
 
@@ -265,7 +326,7 @@ void Application::ShowSettingsView() {
         settingsWindow_->SyncFromConfig(config_, hotkeyManager_.ActiveHotkey(), lastHotkeyNotice_);
     }
     window_.SetTitle(L"QuickClip - 设置中心");
-    window_.SetWindowSize(kSettingsWindowWidth, kSettingsWindowHeight);
+    window_.SetWindowSize(kSettingsWindowLogicalWidth, kSettingsWindowLogicalHeight);
     window_.ShowAndFocus();
 }
 
@@ -320,11 +381,12 @@ void Application::SetPaused(bool paused) {
     trayIcon_.UpdateTooltip(config_.paused);
     core::ConfigManager::Save(configFilePath_, config_);
     if (mainWindow_) {
-        mainWindow_->ShowStatusBanner(config_.paused ? "已暂停剪贴板记录" : "已恢复剪贴板记录");
+        mainWindow_->ShowStatusBanner(config_.paused ? "已暂停剪贴板记录" : "已恢复剪贴板记录", config_.paused);
     }
     if (settingsWindow_) {
         settingsWindow_->SyncLiveStatus(config_.paused, hotkeyManager_.ActiveHotkey(), lastHotkeyNotice_);
     }
+    window_.RequestRedraw();
 }
 
 void Application::SetStrictMode(bool strictMode) {
@@ -339,10 +401,80 @@ void Application::SetExcludedApps(const std::vector<std::string>& apps) {
     core::ConfigManager::Save(configFilePath_, config_);
 }
 
+void Application::ApplyAppearanceOptions(const ui::WindowAppearanceOptions& options) {
+    config_.themeMode = options.themeMode;
+    config_.windowPositionMode = options.positionMode;
+    config_.windowOpacity = options.windowOpacity;
+    config_.enableWindowShadow = options.enableWindowShadow;
+    config_.borderlessWindow = options.borderlessWindow;
+    core::ConfigManager::Save(configFilePath_, config_);
+    window_.ApplyAppearance(options);
+}
+
+bool Application::ApplyWindowWallpaper(ui::WallpaperTarget target,
+                                       const std::filesystem::path& newSourcePath,
+                                       const core::WallpaperConfig& draft,
+                                       core::WallpaperConfig& outApplied,
+                                       std::string& outError) {
+    if (!wallpaperManager_) {
+        outError = "壁纸管理器未初始化";
+        return false;
+    }
+
+    const core::WallpaperConfig& current =
+        (target == ui::WallpaperTarget::Clipboard) ? config_.clipboardWallpaper : config_.settingsWallpaper;
+    if (!wallpaperManager_->ApplyWallpaper(
+            target,
+            current,
+            newSourcePath,
+            draft.centerX,
+            draft.centerY,
+            draft.zoom,
+            draft.scrimOpacity,
+            outApplied,
+            outError)) {
+        return false;
+    }
+
+    if (target == ui::WallpaperTarget::Clipboard) {
+        config_.clipboardWallpaper = outApplied;
+        if (mainWindow_) {
+            mainWindow_->SetWallpaper(wallpaperManager_.get(), config_.clipboardWallpaper);
+        }
+    } else {
+        config_.settingsWallpaper = outApplied;
+    }
+
+    core::ConfigManager::Save(configFilePath_, config_);
+    window_.RequestRedraw();
+    return true;
+}
+
+void Application::ClearWindowWallpaper(ui::WallpaperTarget target) {
+    if (!wallpaperManager_) {
+        return;
+    }
+    if (target == ui::WallpaperTarget::Clipboard) {
+        wallpaperManager_->ClearTargetWallpaper(target, config_.clipboardWallpaper);
+        if (mainWindow_) {
+            mainWindow_->SetWallpaper(wallpaperManager_.get(), config_.clipboardWallpaper);
+        }
+    } else {
+        wallpaperManager_->ClearTargetWallpaper(target, config_.settingsWallpaper);
+    }
+    core::ConfigManager::Save(configFilePath_, config_);
+    window_.RequestRedraw();
+}
+
 void Application::ResetDefaultSettings() {
     const std::filesystem::path preservedDataDir = config_.dataDir;
+    const core::WallpaperConfig preservedClipboardWp = config_.clipboardWallpaper;
+    const core::WallpaperConfig preservedSettingsWp = config_.settingsWallpaper;
+
     config_ = core::AppConfig{};
     config_.dataDir = preservedDataDir;
+    config_.clipboardWallpaper = preservedClipboardWp;
+    config_.settingsWallpaper = preservedSettingsWp;
 
     privacyPolicy_.UpdateFromConfig(config_);
     if (pipeline_) {
@@ -353,6 +485,7 @@ void Application::ResetDefaultSettings() {
     }
     trayIcon_.UpdateTooltip(config_.paused);
     core::ConfigManager::Save(configFilePath_, config_);
+    window_.ApplyAppearance(MakeAppearanceOptions(config_));
     RebindHotkeys(false);
     window_.NotifyDataChanged();
 }
@@ -362,7 +495,7 @@ void Application::TogglePause() {
 }
 
 void Application::ClearHistory(bool includePinned) {
-    // 先推进策略代次取消所有在途捕获任务，再执行逻辑清空（不动当前系统剪贴板）
+    // 推进策略代次取消在途捕获并清空历史与缩略图缓存（不动系统剪贴板与外观壁纸）
     privacyPolicy_.AdvanceEpoch();
     storage_.ClearHistory(includePinned);
     if (thumbnailCache_) {
@@ -399,7 +532,7 @@ clipboard::PasteOutcome Application::CommitClip(std::int64_t clipId, bool autoPa
     if (itemOpt->kind == core::ClipKind::Image) {
         if (itemOpt->assets.empty()) {
             if (mainWindow_) {
-                mainWindow_->ShowStatusBanner("原图片缓存已失效，可删除该条记录");
+                mainWindow_->ShowStatusBanner("原图片缓存已失效，可删除该条记录", true);
                 mainWindow_->MarkDirty();
             }
             return clipboard::PasteOutcome::WriteFailed;
@@ -422,7 +555,7 @@ clipboard::PasteOutcome Application::CommitClip(std::int64_t clipId, bool autoPa
                 thumbnailCache_->Invalidate(clipId);
             }
             if (mainWindow_) {
-                mainWindow_->ShowStatusBanner("原图片缓存已失效，可删除该条记录");
+                mainWindow_->ShowStatusBanner("原图片缓存已失效，可删除该条记录", true);
                 mainWindow_->MarkDirty();
             }
             return clipboard::PasteOutcome::WriteFailed;
@@ -454,13 +587,12 @@ clipboard::PasteOutcome Application::CommitClip(std::int64_t clipId, bool autoPa
                 core::LogLevel::Warn,
                 {"storage", core::ErrorCodeToString(core::ErrorCode::CacheFileMissing), -1, 1});
             if (mainWindow_) {
-                mainWindow_->ShowStatusBanner("文件缓存已失效，整组不可回填，可删除该条记录");
+                mainWindow_->ShowStatusBanner("文件缓存已失效，整组不可回填，可删除该条记录", true);
                 mainWindow_->MarkDirty();
             }
             return clipboard::PasteOutcome::WriteFailed;
         }
 
-        // 写回前登记受管快照延后回收保护，避免写回后立即淘汰导致目标粘贴失败
         storage_.SetActiveClipboardAssets(relpaths);
         if (autoPaste) {
             window_.Hide();

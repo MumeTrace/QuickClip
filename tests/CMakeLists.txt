@@ -70,3 +70,11 @@ add_executable(test_phase5_perf_privacy
 target_include_directories(test_phase5_perf_privacy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(test_phase5_perf_privacy PRIVATE quickclip_core psapi)
 add_test(NAME quickclip.integration.perf_privacy COMMAND test_phase5_perf_privacy)
+
+# 9. 第六阶段主题、多屏定位、双窗口壁纸裁剪/生命周期、字素簇截断与低功耗调度单元测试
+add_executable(test_phase6_ui
+    ui/test_phase6_ui.cpp
+)
+target_include_directories(test_phase6_ui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_phase6_ui PRIVATE quickclip_ui)
+add_test(NAME quickclip.ui.phase6 COMMAND test_phase6_ui)
