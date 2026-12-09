@@ -442,7 +442,7 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
     }
 
     // 1. 顶部常驻 M3 顶栏：返回按钮、页面标题、无边框拖拽区、状态胶囊与关闭按钮
-    if (DrawOutlinedButton("<- 返回剪贴板", palette, dpiScale, false, hasWallpaper)) {
+    if (DrawOutlinedButton("<返回剪贴板", palette, dpiScale, false, hasWallpaper)) {
         ripple_.Trigger(ImGui::GetMousePos(), 72.0f * dpiScale, ctx.nowUs, 260ULL);
         if (actions_.onBackToClipboard) {
             actions_.onBackToClipboard();
