@@ -7,6 +7,9 @@
 
 #include "clipboard/win32_clipboard_monitor.h"
 
+#include <shellapi.h>
+#include <shlobj.h>
+
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -188,7 +191,8 @@ Win32ClipboardMonitor::~Win32ClipboardMonitor() {
 
 bool Win32ClipboardMonitor::Start(HINSTANCE instance,
                                   std::uint64_t maxTextBytes,
-                                  std::uint64_t maxImageBytes) {
+                                  std::uint64_t maxImageBytes,
+                                  std::uint32_t maxFileGroupCount) {
     if (hwnd_ != nullptr) {
         return true;
     }
@@ -196,13 +200,15 @@ bool Win32ClipboardMonitor::Start(HINSTANCE instance,
     instance_ = instance;
     maxTextBytes_ = maxTextBytes;
     maxImageBytes_ = maxImageBytes;
+    maxFileGroupCount_ = maxFileGroupCount;
 
-    // 预注册 Windows 标准隐私标记格式、原生 PNG 格式与进程内自写标记格式
+    // 预注册 Windows 标准隐私标记格式、原生 PNG 格式、拖拽复制语义格式与自写标记格式
     fmtExcludeMonitor_ = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
     fmtIncludeHistory_ = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
     fmtCloudUpload_ = RegisterClipboardFormatW(L"CanUploadClipboardContentToCloud");
     fmtPng_ = RegisterClipboardFormatW(L"PNG");
     fmtMimePng_ = RegisterClipboardFormatW(L"image/png");
+    fmtPreferredDropEffect_ = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
     fmtSelfMarker_ = RegisterClipboardFormatW(L"QuickClip.InternalWriteMarker");
 
     WNDCLASSEXW wc{};
@@ -267,9 +273,16 @@ void Win32ClipboardMonitor::Stop() {
     core::Logger::Instance().Log(core::LogLevel::Info, {"clipboard", "LISTENER_STOPPED", -1, 1});
 }
 
-void Win32ClipboardMonitor::SetLimits(std::uint64_t maxTextBytes, std::uint64_t maxImageBytes) noexcept {
+void Win32ClipboardMonitor::SetExternalClipboardChangeCallback(std::function<void()> callback) {
+    onExternalClipboardChange_ = std::move(callback);
+}
+
+void Win32ClipboardMonitor::SetLimits(std::uint64_t maxTextBytes,
+                                      std::uint64_t maxImageBytes,
+                                      std::uint32_t maxFileGroupCount) noexcept {
     maxTextBytes_ = maxTextBytes;
     maxImageBytes_ = maxImageBytes;
+    maxFileGroupCount_ = maxFileGroupCount;
 }
 
 LRESULT CALLBACK Win32ClipboardMonitor::WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -394,6 +407,10 @@ bool Win32ClipboardMonitor::TryCaptureSnapshot(DWORD expectedSeq) {
     const auto selfMarker = ReadSelfWriteMarkerLocked();
     CapturePolicyContext policyCtx;
     policyCtx.isSelfWrite = selfWriteGuard_.TryConsumeSuppression(selfMarker, seqBefore);
+    if (!policyCtx.isSelfWrite && onExternalClipboardChange_) {
+        // 外部内容覆盖系统剪贴板后，之前写回的受管文件快照不再被系统剪贴板引用，可解除延后回收保护
+        onExternalClipboardChange_();
+    }
     policyCtx.markers = ReadPrivacyMarkersLocked();
     policyCtx.ownerProcessName = QueryClipboardOwnerProcessName();
 
@@ -404,10 +421,65 @@ bool Win32ClipboardMonitor::TryCaptureSnapshot(DWORD expectedSeq) {
         return true;
     }
 
-    // 2. 格式优先级判定：文件列表暂跳过；原生图片优先 PNG -> DIBV5 -> DIB，一次复制只建一条记录
+    // 2. 格式优先级判定：优先文件列表（CF_HDROP），其次原生图片（PNG -> DIBV5 -> DIB），最后纯文本
     if (IsClipboardFormatAvailable(CF_HDROP) != FALSE) {
+        HDROP hDrop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
+        if (hDrop == nullptr) {
+            lastProcessedSeq_ = seqBefore;
+            policy_.RecordSkip(core::SkipReason::InvalidEncoding);
+            return true;
+        }
+
+        const UINT fileCount = DragQueryFileW(hDrop, 0xFFFFFFFFU, nullptr, 0);
+        if (fileCount == 0U) {
+            lastProcessedSeq_ = seqBefore;
+            policy_.RecordSkip(core::SkipReason::EmptyPayload);
+            return true;
+        }
+        if (fileCount > maxFileGroupCount_) {
+            lastProcessedSeq_ = seqBefore;
+            policy_.RecordSkip(core::SkipReason::SizeLimitExceeded);
+            return true;
+        }
+
+        FileCaptureTask fileTask;
+        fileTask.sequenceNumber = seqBefore;
+        fileTask.policyEpoch = captureEpoch;
+        fileTask.capturedMs = CurrentUtcMillis();
+        fileTask.sourcePaths.reserve(fileCount);
+
+        bool allExtracted = true;
+        for (UINT i = 0; i < fileCount; ++i) {
+            const UINT charCount = DragQueryFileW(hDrop, i, nullptr, 0);
+            if (charCount == 0U || charCount > 32767U) {
+                allExtracted = false;
+                break;
+            }
+            std::wstring pathBuf(static_cast<std::size_t>(charCount) + 1U, L'\0');
+            const UINT copied = DragQueryFileW(hDrop, i, pathBuf.data(), charCount + 1U);
+            if (copied == 0U) {
+                allExtracted = false;
+                break;
+            }
+            pathBuf.resize(copied);
+            fileTask.sourcePaths.push_back(std::move(pathBuf));
+        }
+
+        if (!allExtracted) {
+            lastProcessedSeq_ = seqBefore;
+            policy_.RecordSkip(core::SkipReason::InvalidEncoding);
+            return true;
+        }
+
+        const DWORD seqAfter = GetClipboardSequenceNumber();
+        if (seqAfter != seqBefore) {
+            policy_.RecordSkip(core::SkipReason::SequenceSuperseded);
+            return true;
+        }
+
         lastProcessedSeq_ = seqBefore;
-        policy_.RecordSkip(core::SkipReason::UnsupportedFormat);
+        // 锁内仅提取路径列表，实际文件复制交由后台线程在剪贴板锁外执行
+        pipeline_.EnqueueFiles(std::move(fileTask));
         return true;
     }
 
@@ -946,6 +1018,101 @@ PasteOutcome Win32ClipboardMonitor::WriteImageAndOptionallyPaste(std::span<const
                 return PasteOutcome::WriteFailed;
             }
             primaryMem.Release();
+        }
+
+        if (fmtSelfMarker_ != 0 && markerMem.Get() != nullptr) {
+            if (SetClipboardData(fmtSelfMarker_, markerMem.Get()) != nullptr) {
+                markerMem.Release();
+            }
+        }
+
+        writtenSeq = GetClipboardSequenceNumber();
+        writeSucceeded = true;
+        break;
+    }
+
+    if (!writeSucceeded) {
+        core::Logger::Instance().Log(
+            core::LogLevel::Warn,
+            {"clipboard", core::ErrorCodeToString(core::ErrorCode::ClipboardBusy), -1, kMaxRetryCount});
+        return PasteOutcome::WriteFailed;
+    }
+
+    selfWriteGuard_.ArmOneShot(writtenSeq);
+
+    if (!autoPaste) {
+        return PasteOutcome::CopiedOnly;
+    }
+
+    return DispatchAutoPaste(targetWindow);
+}
+
+PasteOutcome Win32ClipboardMonitor::WriteFilesAndOptionallyPaste(const std::vector<std::wstring>& snapshotPaths,
+                                                                 HWND targetWindow,
+                                                                 bool autoPaste) {
+    const auto dropBufOpt = modules::file::FileSnapshot::BuildWideDropFilesBuffer(snapshotPaths);
+    if (!dropBufOpt.has_value()) {
+        return PasteOutcome::WriteFailed;
+    }
+
+    auto allocGlobalCopy = [](std::span<const std::uint8_t> bytes) -> GlobalMemGuard {
+        GlobalMemGuard mem(GlobalAlloc(GMEM_MOVEABLE, bytes.size()));
+        if (mem.Get() == nullptr) {
+            return mem;
+        }
+        void* ptr = GlobalLock(mem.Get());
+        if (ptr == nullptr) {
+            mem.Reset(nullptr);
+            return mem;
+        }
+        std::memcpy(ptr, bytes.data(), bytes.size());
+        GlobalUnlock(mem.Get());
+        return mem;
+    };
+
+    // 1. 锁外构造宽字符 DROPFILES、仅复制语义的 Preferred DropEffect 与一次性自写标记
+    GlobalMemGuard dropMem = allocGlobalCopy(*dropBufOpt);
+    if (dropMem.Get() == nullptr) {
+        return PasteOutcome::WriteFailed;
+    }
+
+    GlobalMemGuard effectMem;
+    if (fmtPreferredDropEffect_ != 0) {
+        const DWORD copyEffect = DROPEFFECT_COPY;
+        effectMem = allocGlobalCopy(
+            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(&copyEffect), sizeof(copyEffect)));
+    }
+
+    GlobalMemGuard markerMem;
+    if (fmtSelfMarker_ != 0) {
+        const std::uint64_t token = selfWriteGuard_.ProcessToken();
+        markerMem = allocGlobalCopy(
+            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(&token), sizeof(token)));
+    }
+
+    // 2. 退避打开剪贴板并原子写入 CF_HDROP（仅声明复制，不传递剪切语义）
+    bool writeSucceeded = false;
+    DWORD writtenSeq = 0;
+    for (int attempt = 0; attempt < kMaxRetryCount; ++attempt) {
+        ClipboardLockGuard lock(hwnd_);
+        if (!lock.IsLocked()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(kRetryIntervalMs));
+            continue;
+        }
+
+        if (!EmptyClipboard()) {
+            return PasteOutcome::WriteFailed;
+        }
+
+        if (SetClipboardData(CF_HDROP, dropMem.Get()) == nullptr) {
+            return PasteOutcome::WriteFailed;
+        }
+        dropMem.Release();
+
+        if (fmtPreferredDropEffect_ != 0 && effectMem.Get() != nullptr) {
+            if (SetClipboardData(fmtPreferredDropEffect_, effectMem.Get()) != nullptr) {
+                effectMem.Release();
+            }
         }
 
         if (fmtSelfMarker_ != 0 && markerMem.Get() != nullptr) {

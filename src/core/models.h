@@ -35,10 +35,13 @@ inline constexpr std::uint64_t kDefaultMaxImageBytes = 32ULL * 1024ULL * 1024ULL
 /** 初始默认文件组总字节上限：64 MiB */
 inline constexpr std::uint64_t kDefaultMaxFileGroupBytes = 64ULL * 1024ULL * 1024ULL;
 
+/** 默认文件组最多允许包含的文件个数 */
+inline constexpr std::uint32_t kDefaultMaxFileGroupCount = 32;
+
 /** 默认单张图片最大允许像素数：3200 万像素 */
 inline constexpr std::uint64_t kDefaultMaxImagePixels = 32'000'000ULL;
 
-/** 后台捕获队列默认最大在途字节上限：48 MiB（兼顾单张 32 MiB 无损原图快照） */
+/** 后台捕获队列默认最大在途字节上限：48 MiB */
 inline constexpr std::uint64_t kDefaultMaxQueueBytes = 48ULL * 1024ULL * 1024ULL;
 
 /**
@@ -215,9 +218,11 @@ struct ClipSummary {
     std::string previewText;
     /** 首个关联资源的相对缓存路径（图片用于按需加载缩略图） */
     std::string primaryAssetRelpath;
-    /** 首个关联资源的格式标识（如 "png" / "dibv5" / "dib"） */
+    /** 首个关联资源的格式标识（如 "png" / "dibv5" / "dib" / "archive" / "file"） */
     std::string primaryAssetFormat;
-    /** 关联缓存文件是否已缺失失效 */
+    /** 关联资源总数（文件组用于显示“等 N 个文件”） */
+    std::uint32_t assetCount = 0;
+    /** 关联缓存文件是否已缺失失效（文件组任意成员缺失即标为 true） */
     bool assetMissing = false;
 };
 
@@ -249,6 +254,10 @@ struct AppConfig {
     std::uint64_t maxImageBytes = kDefaultMaxImageBytes;
     /** 单张图片最大允许解码像素总数 */
     std::uint64_t maxImagePixels = kDefaultMaxImagePixels;
+    /** 单个文件组最大允许总字节数 */
+    std::uint64_t maxFileGroupBytes = kDefaultMaxFileGroupBytes;
+    /** 单个文件组最多允许包含的文件数量 */
+    std::uint32_t maxFileGroupCount = kDefaultMaxFileGroupCount;
     /** 是否暂停剪贴板监听记录 */
     bool paused = false;
     /** 是否开启严格模式（来源进程不明时跳过捕获） */

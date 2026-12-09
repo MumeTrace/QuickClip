@@ -18,6 +18,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "clipboard/win32_clipboard_monitor.h"
@@ -182,6 +183,8 @@ private:
     MainWindowActions actions_;
     /** 可选的图片缩略图纹理缓存（非拥有指针） */
     ImageThumbnailCache* thumbnailCache_ = nullptr;
+    /** 按需展开的文件组成员缓存（仅在用户点击展开时从存储加载，收起或删除时移除） */
+    std::unordered_map<std::int64_t, std::vector<core::ClipAsset>> expandedFileMembers_;
 
     /** 当前激活的分类筛选标签 */
     ClipCategoryTab activeTab_ = ClipCategoryTab::All;

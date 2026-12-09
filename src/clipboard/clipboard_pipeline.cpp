@@ -71,6 +71,8 @@ void ClipboardPipeline::UpdateConfig(const core::AppConfig& config) {
     maxTextBytes_ = config.maxTextBytes;
     maxImageBytes_ = config.maxImageBytes;
     maxImagePixels_ = config.maxImagePixels;
+    maxFileGroupBytes_ = config.maxFileGroupBytes;
+    maxFileGroupCount_ = config.maxFileGroupCount;
 }
 
 void ClipboardPipeline::SetHistoryChangedCallback(HistoryChangedCallback callback) {
@@ -118,9 +120,18 @@ void ClipboardPipeline::Stop() {
 }
 
 std::uint64_t ClipboardPipeline::TaskByteSize(const QueuedTask& task) noexcept {
-    return std::visit([](const auto& t) -> std::uint64_t {
-        return static_cast<std::uint64_t>(t.rawBytes.size());
-    }, task);
+    if (std::holds_alternative<TextCaptureTask>(task)) {
+        return static_cast<std::uint64_t>(std::get<TextCaptureTask>(task).rawBytes.size());
+    }
+    if (std::holds_alternative<ImageCaptureTask>(task)) {
+        return static_cast<std::uint64_t>(std::get<ImageCaptureTask>(task).rawBytes.size());
+    }
+    const auto& fileTask = std::get<FileCaptureTask>(task);
+    std::uint64_t pathBytes = 0;
+    for (const auto& p : fileTask.sourcePaths) {
+        pathBytes += static_cast<std::uint64_t>(p.size()) * sizeof(wchar_t);
+    }
+    return pathBytes;
 }
 
 std::uint32_t ClipboardPipeline::TaskSequence(const QueuedTask& task) noexcept {
@@ -134,6 +145,10 @@ bool ClipboardPipeline::Enqueue(TextCaptureTask task) {
 }
 
 bool ClipboardPipeline::EnqueueImage(ImageCaptureTask task) {
+    return EnqueueVariant(std::move(task));
+}
+
+bool ClipboardPipeline::EnqueueFiles(FileCaptureTask task) {
     return EnqueueVariant(std::move(task));
 }
 
@@ -221,8 +236,10 @@ void ClipboardPipeline::WorkerLoop() {
         try {
             if (std::holds_alternative<TextCaptureTask>(task)) {
                 ProcessTextTask(std::get<TextCaptureTask>(task));
-            } else {
+            } else if (std::holds_alternative<ImageCaptureTask>(task)) {
                 ProcessImageTask(std::get<ImageCaptureTask>(task));
+            } else {
+                ProcessFileTask(std::get<FileCaptureTask>(task));
             }
         } catch (const core::QuickClipException& ex) {
             // 工作线程顶层异常捕获，记录原因码并避免线程异常终止
@@ -428,6 +445,101 @@ void ClipboardPipeline::ProcessImageTask(const ImageCaptureTask& task) {
         } else {
             return;
         }
+    }
+
+    if (upsertResult.status == storage::UpsertStatus::RejectedPinnedFull) {
+        policy_.RecordSkip(core::SkipReason::PinnedQuotaFull);
+    } else if (upsertResult.status == storage::UpsertStatus::RejectedTooLarge) {
+        policy_.RecordSkip(core::SkipReason::SizeLimitExceeded);
+    } else {
+        std::lock_guard<std::mutex> mLock(metricsMutex_);
+        ++metrics_.committedCount;
+    }
+
+    if (callback) {
+        callback(upsertResult);
+    }
+}
+
+void ClipboardPipeline::ProcessFileTask(const FileCaptureTask& task) {
+    if (task.policyEpoch != policy_.CurrentEpoch() || policy_.IsPaused()) {
+        {
+            std::lock_guard<std::mutex> mLock(metricsMutex_);
+            ++metrics_.epochCancelledCount;
+        }
+        policy_.RecordSkip(core::SkipReason::PolicyEpochChanged);
+        return;
+    }
+
+    std::uint32_t maxHistoryCount = core::kDefaultMaxHistoryCount;
+    std::uint64_t maxCacheBytes = core::kDefaultMaxCacheBytes;
+    std::uint64_t maxFileGroupBytes = core::kDefaultMaxFileGroupBytes;
+    std::uint32_t maxFileGroupCount = core::kDefaultMaxFileGroupCount;
+    HistoryChangedCallback callback;
+    LatestSequenceProvider seqProvider;
+    {
+        std::lock_guard<std::mutex> lock(configMutex_);
+        maxHistoryCount = maxHistoryCount_;
+        maxCacheBytes = maxCacheBytes_;
+        maxFileGroupBytes = maxFileGroupBytes_;
+        maxFileGroupCount = maxFileGroupCount_;
+        callback = onHistoryChanged_;
+        seqProvider = latestSequenceProvider_;
+    }
+
+    if (seqProvider) {
+        const std::uint32_t latestSeq = seqProvider();
+        if (latestSeq != 0 && task.sequenceNumber != 0 && latestSeq != task.sequenceNumber) {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            if (!queue_.empty()) {
+                std::lock_guard<std::mutex> mLock(metricsMutex_);
+                ++metrics_.supersededCount;
+                policy_.RecordSkip(core::SkipReason::SequenceSuperseded);
+                return;
+            }
+        }
+    }
+
+    // 后台流式复制到受管缓存目录，并在复制前后核对文件身份、大小与修改时间
+    const auto staged = modules::file::FileSnapshot::StageGroup(
+        task.sourcePaths,
+        storage_.CacheRoot(),
+        storage_.IsMemoryFallbackMode(),
+        maxFileGroupCount,
+        maxFileGroupBytes);
+
+    if (!staged.success) {
+        if (staged.diskFull) {
+            core::Logger::Instance().Log(
+                core::LogLevel::Error,
+                {"storage", core::ErrorCodeToString(core::ErrorCode::DiskSpaceInsufficient), -1, 1});
+        }
+        policy_.RecordSkip(staged.skipReason);
+        return;
+    }
+
+    // 提交前二次核对策略代次，若期间暂停或清空则清理本次暂存文件并取消入库
+    if (task.policyEpoch != policy_.CurrentEpoch() || policy_.IsPaused()) {
+        if (!storage_.IsMemoryFallbackMode() && !storage_.CacheRoot().empty() && !staged.groupRelDir.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(storage_.CacheRoot() / staged.groupRelDir, ec);
+        }
+        {
+            std::lock_guard<std::mutex> mLock(metricsMutex_);
+            ++metrics_.epochCancelledCount;
+        }
+        policy_.RecordSkip(core::SkipReason::PolicyEpochChanged);
+        return;
+    }
+
+    storage::UpsertResult upsertResult;
+    try {
+        upsertResult = storage_.UpsertFileGroup(staged, task.capturedMs, maxHistoryCount, maxCacheBytes);
+    } catch (const core::StorageException& ex) {
+        core::Logger::Instance().Log(
+            core::LogLevel::Error,
+            {"storage", core::ErrorCodeToString(ex.Code()), -1, 1});
+        return;
     }
 
     if (upsertResult.status == storage::UpsertStatus::RejectedPinnedFull) {

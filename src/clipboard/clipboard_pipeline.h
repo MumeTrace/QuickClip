@@ -25,6 +25,7 @@
 
 #include "clipboard/privacy_policy.h"
 #include "core/models.h"
+#include "modules/file/file_snapshot.h"
 #include "modules/image/image_codec.h"
 #include "storage/sqlite_storage.h"
 
@@ -66,6 +67,20 @@ struct ImageCaptureTask {
     std::vector<std::uint8_t> rawBytes;
     /** 原始图片载荷格式 */
     modules::image::ImagePayloadFormat format = modules::image::ImagePayloadFormat::Dib;
+    /** 捕获该快照时的系统剪贴板序列号 */
+    std::uint32_t sequenceNumber = 0;
+    /** 捕获该快照时的隐私策略代次 */
+    std::uint64_t policyEpoch = 0;
+    /** 捕获时间（UTC 毫秒） */
+    std::int64_t capturedMs = 0;
+};
+
+/**
+ * @brief 关闭剪贴板锁后投递到后台工作线程的文件路径列表捕获任务
+ */
+struct FileCaptureTask {
+    /** 从 CF_HDROP 提取的源文件路径列表（保留原顺序与完整 Unicode） */
+    std::vector<std::wstring> sourcePaths;
     /** 捕获该快照时的系统剪贴板序列号 */
     std::uint32_t sequenceNumber = 0;
     /** 捕获该快照时的隐私策略代次 */
@@ -212,6 +227,14 @@ public:
     bool EnqueueImage(ImageCaptureTask task);
 
     /**
+     * @brief 投递一个关闭剪贴板后采集的 CF_HDROP 文件路径组任务
+     *
+     * @param task 文件路径组捕获任务
+     * @return true 已接收进队列；false 因超队列限流被丢弃
+     */
+    bool EnqueueFiles(FileCaptureTask task);
+
+    /**
      * @brief 阻塞等待当前队列内已入队任务全部处理完毕（用于单元测试同步断言）
      */
     void WaitUntilIdle();
@@ -224,8 +247,8 @@ public:
     PipelineMetrics GetMetrics() const;
 
 private:
-    /** 队列统一任务类型（支持文本与图片快照） */
-    using QueuedTask = std::variant<TextCaptureTask, ImageCaptureTask>;
+    /** 队列统一任务类型（支持文本、图片与文件组快照） */
+    using QueuedTask = std::variant<TextCaptureTask, ImageCaptureTask, FileCaptureTask>;
 
     /**
      * @brief 内部辅助：获取任务原始字节长度与序列号
@@ -257,6 +280,13 @@ private:
      */
     void ProcessImageTask(const ImageCaptureTask& task);
 
+    /**
+     * @brief 执行单个文件组任务的后台流式复制、身份校验与入库提交
+     *
+     * @param task 文件组捕获任务
+     */
+    void ProcessFileTask(const FileCaptureTask& task);
+
     /** 存储层引用 */
     storage::SqliteStorage& storage_;
     /** 隐私策略引用 */
@@ -276,6 +306,10 @@ private:
     std::uint64_t maxImageBytes_ = core::kDefaultMaxImageBytes;
     /** 运行时单张图片像素上限 */
     std::uint64_t maxImagePixels_ = core::kDefaultMaxImagePixels;
+    /** 运行时文件组总字节上限 */
+    std::uint64_t maxFileGroupBytes_ = core::kDefaultMaxFileGroupBytes;
+    /** 运行时文件组最大数量上限 */
+    std::uint32_t maxFileGroupCount_ = core::kDefaultMaxFileGroupCount;
     /** 历史变更回调 */
     HistoryChangedCallback onHistoryChanged_;
     /** 最新序列号提供器 */

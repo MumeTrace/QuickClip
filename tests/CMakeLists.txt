@@ -46,3 +46,11 @@ add_executable(test_image
 target_include_directories(test_image PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(test_image PRIVATE quickclip_core)
 add_test(NAME quickclip.modules.image COMMAND test_image)
+
+# 6. 文件与压缩包快照、去重、延后回收、DROPFILES 与前三阶段回归单元测试
+add_executable(test_file
+    modules/file/test_file.cpp
+)
+target_include_directories(test_file PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_file PRIVATE quickclip_core)
+add_test(NAME quickclip.modules.file COMMAND test_file)

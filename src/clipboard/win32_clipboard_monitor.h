@@ -16,12 +16,15 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "clipboard/clipboard_pipeline.h"
 #include "clipboard/privacy_policy.h"
+#include "modules/file/file_snapshot.h"
 #include "modules/image/image_codec.h"
 
 namespace quickclip::clipboard {
@@ -67,11 +70,20 @@ public:
      * @param instance 当前应用 HINSTANCE
      * @param maxTextBytes 单条文本最大允许字节数（用于锁内粗略长度保护）
      * @param maxImageBytes 单张图片最大允许载荷字节数
+     * @param maxFileGroupCount 单个文件组允许的最大文件个数
      * @return true 初始化成功；false 注册失败
      */
     bool Start(HINSTANCE instance,
                std::uint64_t maxTextBytes,
-               std::uint64_t maxImageBytes = core::kDefaultMaxImageBytes);
+               std::uint64_t maxImageBytes = core::kDefaultMaxImageBytes,
+               std::uint32_t maxFileGroupCount = core::kDefaultMaxFileGroupCount);
+
+    /**
+     * @brief 注册外部剪贴板变更通知回调（用于释放之前写回的活跃受管快照延后回收保护）
+     *
+     * @param callback 回调函数
+     */
+    void SetExternalClipboardChangeCallback(std::function<void()> callback);
 
     /**
      * @brief 停止监听并取消所有在途重试定时器，然后销毁隐藏消息窗口
@@ -79,12 +91,15 @@ public:
     void Stop();
 
     /**
-     * @brief 更新单条文本与图片字节上限（用于锁内快速越界防护）
+     * @brief 更新单条文本、图片与文件组限额（用于锁内快速越界防护）
      *
      * @param maxTextBytes 单条文本最大 UTF-8 字节数
      * @param maxImageBytes 单张图片最大载荷字节数
+     * @param maxFileGroupCount 单个文件组最大文件数量
      */
-    void SetLimits(std::uint64_t maxTextBytes, std::uint64_t maxImageBytes) noexcept;
+    void SetLimits(std::uint64_t maxTextBytes,
+                   std::uint64_t maxImageBytes,
+                   std::uint32_t maxFileGroupCount = core::kDefaultMaxFileGroupCount) noexcept;
 
     /**
      * @brief 将 UTF-8 纯文本写回系统剪贴板，并按需在安全前提下向目标窗口发送 Ctrl+V
@@ -110,6 +125,18 @@ public:
      */
     PasteOutcome WriteImageAndOptionallyPaste(std::span<const std::uint8_t> rawBytes,
                                               modules::image::ImagePayloadFormat format,
+                                              HWND targetWindow,
+                                              bool autoPaste);
+
+    /**
+     * @brief 将受管文件快照路径列表以 CF_HDROP 写回系统剪贴板，仅声明复制语义并按需自动粘贴
+     *
+     * @param snapshotPaths 受管缓存快照完整宽字符路径列表（按组内顺序排列）
+     * @param targetWindow 唤出前记录的前台目标窗口句柄（可为 nullptr）
+     * @param autoPaste true 尝试自动粘贴；false 仅复制写回
+     * @return PasteOutcome 写回与粘贴结果
+     */
+    PasteOutcome WriteFilesAndOptionallyPaste(const std::vector<std::wstring>& snapshotPaths,
                                               HWND targetWindow,
                                               bool autoPaste);
 
@@ -214,13 +241,18 @@ private:
     std::uint64_t maxTextBytes_ = core::kDefaultMaxTextBytes;
     /** 单张图片载荷字节上限 */
     std::uint64_t maxImageBytes_ = core::kDefaultMaxImageBytes;
+    /** 单个文件组最多允许的文件数量 */
+    std::uint32_t maxFileGroupCount_ = core::kDefaultMaxFileGroupCount;
+    /** 外部剪贴板变更时的回调（用于释放旧活跃文件快照保护） */
+    std::function<void()> onExternalClipboardChange_;
 
-    /** 注册后的系统隐私格式、图片格式与自写标记格式 ID */
+    /** 注册后的系统隐私格式、图片格式、拖拽效果与自写标记格式 ID */
     UINT fmtExcludeMonitor_ = 0;
     UINT fmtIncludeHistory_ = 0;
     UINT fmtCloudUpload_ = 0;
     UINT fmtPng_ = 0;
     UINT fmtMimePng_ = 0;
+    UINT fmtPreferredDropEffect_ = 0;
     UINT fmtSelfMarker_ = 0;
 
     /** 最近一次已处理完成的系统剪贴板序列号 */

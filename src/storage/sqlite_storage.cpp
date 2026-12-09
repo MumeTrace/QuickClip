@@ -151,7 +151,7 @@ const char* SafeImageExtension(std::string_view format) noexcept {
  * @brief 校验相对路径是否仅由程序生成的受管子路径组成（拒绝绝对路径、盘符、反斜杠与上跳）
  */
 bool IsValidManagedRelpath(std::string_view relpath) noexcept {
-    if (relpath.empty() || relpath.size() > 160U) {
+    if (relpath.empty() || relpath.size() > 512U) {
         return false;
     }
     if (relpath.front() == '/' || relpath.front() == '\\' || relpath.find(':') != std::string_view::npos) {
@@ -161,6 +161,15 @@ bool IsValidManagedRelpath(std::string_view relpath) noexcept {
         return false;
     }
     return relpath.rfind("images/", 0) == 0 || relpath.rfind("files/", 0) == 0;
+}
+
+/**
+ * @brief 将 UTF-8 相对路径构造为 std::filesystem::path（保留中文与全部 Unicode 字符）
+ */
+std::filesystem::path Utf8ToPath(std::string_view utf8) {
+    return std::filesystem::path(std::u8string(
+        reinterpret_cast<const char8_t*>(utf8.data()),
+        reinterpret_cast<const char8_t*>(utf8.data() + utf8.size())));
 }
 
 /**
@@ -205,6 +214,7 @@ void SqliteStorage::Open(const std::filesystem::path& dbPath) {
         cacheRoot_ = (std::filesystem::current_path() / "cache").lexically_normal();
     }
     std::filesystem::create_directories(cacheRoot_ / "images", ec);
+    std::filesystem::create_directories(cacheRoot_ / "files", ec);
 
     const std::u8string u8Path = dbPath.u8string();
     const std::string pathStr(reinterpret_cast<const char*>(u8Path.data()), u8Path.size());
@@ -271,6 +281,8 @@ void SqliteStorage::EnableMemoryFallback() {
 
 void SqliteStorage::Close() noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
+    activeClipboardRelpaths_.clear();
+    FlushDeferredDeletesLocked();
     if (db_ != nullptr) {
         sqlite3_close_v2(db_);
         db_ = nullptr;
@@ -398,7 +410,7 @@ std::optional<std::filesystem::path> SqliteStorage::ResolveManagedPathLocked(std
         return std::nullopt;
     }
 
-    const std::filesystem::path candidate = (cacheRoot_ / std::filesystem::path(relpath)).lexically_normal();
+    const std::filesystem::path candidate = (cacheRoot_ / Utf8ToPath(relpath)).lexically_normal();
     const std::wstring rootStr = cacheRoot_.wstring();
     const std::wstring candStr = candidate.wstring();
     if (candStr.size() <= rootStr.size() || candStr.compare(0, rootStr.size(), rootStr) != 0) {
@@ -411,8 +423,42 @@ std::optional<std::filesystem::path> SqliteStorage::ResolveManagedPathLocked(std
     return candidate;
 }
 
+void SqliteStorage::CleanupEmptyFileGroupDirsLocked(const std::filesystem::path& deletedFilePath) noexcept {
+    if (cacheRoot_.empty()) {
+        return;
+    }
+    const std::filesystem::path filesRoot = (cacheRoot_ / "files").lexically_normal();
+    std::filesystem::path current = deletedFilePath.parent_path().lexically_normal();
+
+    // 最多向上清理两层（<ordinal> 与 <groupId>），且不越过 cache/files 根目录
+    for (int depth = 0; depth < 2; ++depth) {
+        if (current.empty() || current == filesRoot || current == cacheRoot_) {
+            break;
+        }
+        const std::wstring filesRootStr = filesRoot.wstring();
+        const std::wstring curStr = current.wstring();
+        if (curStr.size() <= filesRootStr.size() || curStr.compare(0, filesRootStr.size(), filesRootStr) != 0) {
+            break;
+        }
+        if (IsReparsePointPath(current)) {
+            break;
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_empty(current, ec) || ec) {
+            break;
+        }
+        std::filesystem::remove(current, ec);
+        current = current.parent_path().lexically_normal();
+    }
+}
+
 void SqliteStorage::DeleteManagedFilesLocked(const std::vector<std::string>& relpaths) noexcept {
     for (const std::string& relpath : relpaths) {
+        // 若当前系统剪贴板仍引用此受管快照，则延后回收避免刚写回即被淘汰导致粘贴失败
+        if (activeClipboardRelpaths_.contains(relpath)) {
+            deferredDeleteRelpaths_.insert(relpath);
+            continue;
+        }
         if (memoryFallbackMode_) {
             memoryAssetBlobs_.erase(relpath);
             continue;
@@ -423,7 +469,115 @@ void SqliteStorage::DeleteManagedFilesLocked(const std::vector<std::string>& rel
         }
         std::error_code ec;
         std::filesystem::remove(*fullPathOpt, ec);
+        CleanupEmptyFileGroupDirsLocked(*fullPathOpt);
     }
+}
+
+void SqliteStorage::FlushDeferredDeletesLocked() noexcept {
+    if (deferredDeleteRelpaths_.empty()) {
+        return;
+    }
+    std::vector<std::string> readyToDelete;
+    for (auto it = deferredDeleteRelpaths_.begin(); it != deferredDeleteRelpaths_.end();) {
+        if (!activeClipboardRelpaths_.contains(*it)) {
+            readyToDelete.push_back(*it);
+            it = deferredDeleteRelpaths_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (!readyToDelete.empty()) {
+        DeleteManagedFilesLocked(readyToDelete);
+    }
+}
+
+bool SqliteStorage::CompareTwoManagedAssetsLocked(std::string_view existingRelpath,
+                                                  std::string_view stagedRelpath,
+                                                  std::span<const std::uint8_t> stagedMemoryBytes) const noexcept {
+    if (memoryFallbackMode_) {
+        const auto it = memoryAssetBlobs_.find(std::string(existingRelpath));
+        if (it == memoryAssetBlobs_.end() || it->second.size() != stagedMemoryBytes.size()) {
+            return false;
+        }
+        return stagedMemoryBytes.empty() ||
+               std::memcmp(it->second.data(), stagedMemoryBytes.data(), stagedMemoryBytes.size()) == 0;
+    }
+
+    const auto existingOpt = ResolveManagedPathLocked(existingRelpath);
+    const auto stagedOpt = ResolveManagedPathLocked(stagedRelpath);
+    if (!existingOpt.has_value() || !stagedOpt.has_value() ||
+        IsReparsePointPath(*existingOpt) || IsReparsePointPath(*stagedOpt)) {
+        return false;
+    }
+
+    std::error_code ec1;
+    std::error_code ec2;
+    const auto size1 = std::filesystem::file_size(*existingOpt, ec1);
+    const auto size2 = std::filesystem::file_size(*stagedOpt, ec2);
+    if (ec1 || ec2 || size1 != size2) {
+        return false;
+    }
+    if (size1 == 0ULL) {
+        return true;
+    }
+
+    std::ifstream f1(*existingOpt, std::ios::binary);
+    std::ifstream f2(*stagedOpt, std::ios::binary);
+    if (!f1.is_open() || !f2.is_open()) {
+        return false;
+    }
+
+    constexpr std::size_t kChunk = 64 * 1024;
+    std::vector<std::uint8_t> b1(kChunk);
+    std::vector<std::uint8_t> b2(kChunk);
+    std::uint64_t remaining = size1;
+    while (remaining > 0ULL) {
+        const std::size_t toRead = static_cast<std::size_t>(std::min<std::uint64_t>(kChunk, remaining));
+        f1.read(reinterpret_cast<char*>(b1.data()), static_cast<std::streamsize>(toRead));
+        f2.read(reinterpret_cast<char*>(b2.data()), static_cast<std::streamsize>(toRead));
+        if (static_cast<std::size_t>(f1.gcount()) != toRead ||
+            static_cast<std::size_t>(f2.gcount()) != toRead ||
+            std::memcmp(b1.data(), b2.data(), toRead) != 0) {
+            return false;
+        }
+        remaining -= toRead;
+    }
+    return true;
+}
+
+bool SqliteStorage::AreAllAssetsPresentLocked(std::int64_t clipId) const noexcept {
+    if (db_ == nullptr) {
+        return false;
+    }
+    StatementGuard stmt;
+    if (sqlite3_prepare_v2(db_, "SELECT relpath FROM asset WHERE clip_id=?;", -1, stmt.AddressOf(), nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_int64(stmt.Get(), 1, clipId);
+
+    int count = 0;
+    while (sqlite3_step(stmt.Get()) == SQLITE_ROW) {
+        ++count;
+        const char* p = reinterpret_cast<const char*>(sqlite3_column_text(stmt.Get(), 0));
+        const int len = sqlite3_column_bytes(stmt.Get(), 0);
+        if (p == nullptr || len <= 0) {
+            return false;
+        }
+        const std::string_view rel(p, static_cast<std::size_t>(len));
+        if (memoryFallbackMode_) {
+            if (!memoryAssetBlobs_.contains(std::string(rel))) {
+                return false;
+            }
+        } else {
+            const auto fullOpt = ResolveManagedPathLocked(rel);
+            std::error_code ec;
+            if (!fullOpt.has_value() || IsReparsePointPath(*fullOpt) ||
+                !std::filesystem::is_regular_file(*fullOpt, ec) || ec) {
+                return false;
+            }
+        }
+    }
+    return count > 0;
 }
 
 std::string SqliteStorage::WriteImageAtomicallyLocked(std::span<const std::uint8_t> rawBytes,
@@ -1000,6 +1154,287 @@ UpsertResult SqliteStorage::UpsertImage(std::span<const std::uint8_t> rawBytes,
     return result;
 }
 
+UpsertResult SqliteStorage::UpsertFileGroup(const modules::file::StagedFileGroup& staged,
+                                            std::int64_t timestampMs,
+                                            std::uint32_t maxHistoryCount,
+                                            std::uint64_t maxCacheBytes) {
+    const auto startTime = std::chrono::steady_clock::now();
+    UpsertResult result;
+
+    if (!staged.success || staged.members.empty()) {
+        result.status = UpsertStatus::RejectedTooLarge;
+        return result;
+    }
+    if (staged.totalBytes > maxCacheBytes) {
+        result.status = UpsertStatus::RejectedTooLarge;
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<std::string> stagedPaths;
+        for (const auto& m : staged.members) {
+            stagedPaths.push_back(m.relpath);
+        }
+        DeleteManagedFilesLocked(stagedPaths);
+        return result;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (db_ == nullptr) {
+        throw core::StorageException("Database is not open");
+    }
+
+    auto cleanupStagedFiles = [&]() {
+        std::vector<std::string> stagedPaths;
+        stagedPaths.reserve(staged.members.size());
+        for (const auto& m : staged.members) {
+            stagedPaths.push_back(m.relpath);
+        }
+        DeleteManagedFilesLocked(stagedPaths);
+    };
+
+    // 1. 按摘要索引定位候选文件组，并逐项核对顺序、原文件名、大小及受管文件内容一致后才合并
+    std::optional<std::int64_t> matchedId;
+    {
+        StatementGuard lookupStmt;
+        const int rc = sqlite3_prepare_v2(
+            db_,
+            "SELECT id FROM clip WHERE kind='file' AND digest=?;",
+            -1,
+            lookupStmt.AddressOf(),
+            nullptr);
+        if (rc != SQLITE_OK) {
+            cleanupStagedFiles();
+            ThrowSqliteError(rc, "Failed to prepare file group duplicate lookup");
+        }
+        sqlite3_bind_blob(lookupStmt.Get(), 1, staged.groupDigest.data(), static_cast<int>(staged.groupDigest.size()), SQLITE_STATIC);
+
+        while (sqlite3_step(lookupStmt.Get()) == SQLITE_ROW) {
+            const std::int64_t candidateId = sqlite3_column_int64(lookupStmt.Get(), 0);
+            const auto existingAssets = LoadAssetsLocked(candidateId);
+            if (existingAssets.size() != staged.members.size()) {
+                continue;
+            }
+            bool allMatch = true;
+            for (std::size_t i = 0; i < existingAssets.size(); ++i) {
+                const auto& ex = existingAssets[i];
+                const auto& st = staged.members[i];
+                if (ex.ordinal != st.ordinal ||
+                    ex.displayName != st.displayName ||
+                    ex.bytes != st.bytes ||
+                    !CompareTwoManagedAssetsLocked(ex.relpath, st.relpath, st.memoryBytes)) {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (allMatch) {
+                matchedId = candidateId;
+                break;
+            }
+        }
+    }
+
+    if (matchedId.has_value()) {
+        ExecSqlLocked("BEGIN IMMEDIATE;");
+        try {
+            StatementGuard updateStmt;
+            int rc = sqlite3_prepare_v2(db_, "UPDATE clip SET last_ms=? WHERE id=?;", -1, updateStmt.AddressOf(), nullptr);
+            if (rc != SQLITE_OK) {
+                ThrowSqliteError(rc, "Failed to prepare file group duplicate update");
+            }
+            sqlite3_bind_int64(updateStmt.Get(), 1, timestampMs);
+            sqlite3_bind_int64(updateStmt.Get(), 2, *matchedId);
+            rc = sqlite3_step(updateStmt.Get());
+            if (rc != SQLITE_DONE) {
+                ThrowSqliteError(rc, "Failed to update file group timestamp");
+            }
+            ExecSqlLocked("COMMIT;");
+        } catch (...) {
+            sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+            cleanupStagedFiles();
+            throw;
+        }
+
+        // 命中去重后清理本次冗余暂存目录，保留原有受管缓存与置顶状态
+        cleanupStagedFiles();
+        result.status = UpsertStatus::UpdatedDuplicate;
+        result.clipId = *matchedId;
+
+        const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now() - startTime)
+                                   .count();
+        core::Logger::Instance().Log(
+            core::LogLevel::Debug,
+            {"storage", "FILE_GROUP_DEDUP_UPDATED", elapsedUs, static_cast<std::int64_t>(staged.totalBytes)});
+        return result;
+    }
+
+    // 2. 新文件组入库（短事务写入 clip + 全部 asset 并执行最旧非置顶淘汰）
+    std::vector<std::string> filesToDeleteAfterCommit;
+    ExecSqlLocked("BEGIN IMMEDIATE;");
+    bool transactionOpen = true;
+    auto rollbackAndCleanup = [&]() {
+        if (transactionOpen) {
+            sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+            transactionOpen = false;
+        }
+        cleanupStagedFiles();
+    };
+
+    try {
+        std::uint64_t totalCount = 0;
+        std::uint64_t pinnedCount = 0;
+        std::uint64_t totalBytes = 0;
+        std::uint64_t pinnedBytes = 0;
+        QueryCountsLocked(totalCount, pinnedCount, totalBytes, pinnedBytes);
+
+        if (pinnedCount >= maxHistoryCount || pinnedBytes + staged.totalBytes > maxCacheBytes) {
+            rollbackAndCleanup();
+            result.status = UpsertStatus::RejectedPinnedFull;
+            core::Logger::Instance().Log(
+                core::LogLevel::Warn,
+                {"storage", "PINNED_QUOTA_FULL", -1, static_cast<std::int64_t>(pinnedCount)});
+            return result;
+        }
+
+        StatementGuard clipStmt;
+        int rc = sqlite3_prepare_v2(
+            db_,
+            "INSERT INTO clip(kind, digest, bytes, last_ms, pinned, body) VALUES('file', ?, ?, ?, 0, NULL);",
+            -1,
+            clipStmt.AddressOf(),
+            nullptr);
+        if (rc != SQLITE_OK) {
+            ThrowSqliteError(rc, "Failed to prepare file clip insert");
+        }
+        sqlite3_bind_blob(clipStmt.Get(), 1, staged.groupDigest.data(), static_cast<int>(staged.groupDigest.size()), SQLITE_STATIC);
+        sqlite3_bind_int64(clipStmt.Get(), 2, static_cast<sqlite3_int64>(staged.totalBytes));
+        sqlite3_bind_int64(clipStmt.Get(), 3, timestampMs);
+        rc = sqlite3_step(clipStmt.Get());
+        if (rc != SQLITE_DONE) {
+            ThrowSqliteError(rc, "Failed to insert file clip record");
+        }
+        const std::int64_t insertedId = sqlite3_last_insert_rowid(db_);
+
+        StatementGuard assetStmt;
+        rc = sqlite3_prepare_v2(
+            db_,
+            "INSERT INTO asset(clip_id, ordinal, relpath, display_name, format, bytes) VALUES(?, ?, ?, ?, ?, ?);",
+            -1,
+            assetStmt.AddressOf(),
+            nullptr);
+        if (rc != SQLITE_OK) {
+            ThrowSqliteError(rc, "Failed to prepare file asset insert");
+        }
+
+        for (const auto& m : staged.members) {
+            sqlite3_reset(assetStmt.Get());
+            sqlite3_bind_int64(assetStmt.Get(), 1, insertedId);
+            sqlite3_bind_int(assetStmt.Get(), 2, static_cast<int>(m.ordinal));
+            sqlite3_bind_text(assetStmt.Get(), 3, m.relpath.data(), static_cast<int>(m.relpath.size()), SQLITE_STATIC);
+            sqlite3_bind_text(assetStmt.Get(), 4, m.displayName.data(), static_cast<int>(m.displayName.size()), SQLITE_STATIC);
+            sqlite3_bind_text(assetStmt.Get(), 5, m.format.data(), static_cast<int>(m.format.size()), SQLITE_STATIC);
+            sqlite3_bind_int64(assetStmt.Get(), 6, static_cast<sqlite3_int64>(m.bytes));
+            rc = sqlite3_step(assetStmt.Get());
+            if (rc != SQLITE_DONE) {
+                ThrowSqliteError(rc, "Failed to insert file asset row");
+            }
+        }
+
+        std::uint64_t evictedCount = 0;
+        if (!EvictWithinTransactionLocked(maxHistoryCount, maxCacheBytes, evictedCount, filesToDeleteAfterCommit)) {
+            rollbackAndCleanup();
+            result.status = UpsertStatus::RejectedPinnedFull;
+            return result;
+        }
+
+        ExecSqlLocked("COMMIT;");
+        transactionOpen = false;
+
+        if (memoryFallbackMode_) {
+            for (const auto& m : staged.members) {
+                memoryAssetBlobs_[m.relpath] = m.memoryBytes;
+            }
+        }
+
+        result.status = UpsertStatus::Inserted;
+        result.clipId = insertedId;
+        result.evictedCount = evictedCount;
+    } catch (...) {
+        rollbackAndCleanup();
+        throw;
+    }
+
+    if (!filesToDeleteAfterCommit.empty()) {
+        DeleteManagedFilesLocked(filesToDeleteAfterCommit);
+    }
+
+    const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                               std::chrono::steady_clock::now() - startTime)
+                               .count();
+    core::Logger::Instance().Log(
+        core::LogLevel::Debug,
+        {"storage", "FILE_GROUP_INSERTED", elapsedUs, static_cast<std::int64_t>(staged.totalBytes)});
+    return result;
+}
+
+std::vector<std::wstring> SqliteStorage::ResolveFileGroupPaths(std::int64_t clipId,
+                                                               std::vector<std::string>& outRelpaths) const {
+    outRelpaths.clear();
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (db_ == nullptr || memoryFallbackMode_) {
+        throw core::CacheFileMissingException("File group cannot resolve disk snapshot in current mode");
+    }
+
+    StatementGuard stmt;
+    const int rc = sqlite3_prepare_v2(
+        db_,
+        "SELECT relpath FROM asset WHERE clip_id=? ORDER BY ordinal ASC;",
+        -1,
+        stmt.AddressOf(),
+        nullptr);
+    if (rc != SQLITE_OK) {
+        ThrowSqliteError(rc, "Failed to query file group assets");
+    }
+    sqlite3_bind_int64(stmt.Get(), 1, clipId);
+
+    std::vector<std::wstring> paths;
+    while (sqlite3_step(stmt.Get()) == SQLITE_ROW) {
+        const char* p = reinterpret_cast<const char*>(sqlite3_column_text(stmt.Get(), 0));
+        const int len = sqlite3_column_bytes(stmt.Get(), 0);
+        if (p == nullptr || len <= 0) {
+            throw core::CacheFileMissingException("File group member relpath missing");
+        }
+        std::string rel(p, static_cast<std::size_t>(len));
+        const auto fullOpt = ResolveManagedPathLocked(rel);
+        std::error_code ec;
+        if (!fullOpt.has_value() || IsReparsePointPath(*fullOpt) ||
+            !std::filesystem::is_regular_file(*fullOpt, ec) || ec) {
+            // 任意成员缓存缺失即整组禁用回填
+            throw core::CacheFileMissingException("One or more managed file snapshots are missing");
+        }
+        paths.push_back(fullOpt->wstring());
+        outRelpaths.push_back(std::move(rel));
+    }
+
+    if (paths.empty()) {
+        throw core::CacheFileMissingException("File group has no managed assets");
+    }
+    return paths;
+}
+
+void SqliteStorage::SetActiveClipboardAssets(const std::vector<std::string>& relpaths) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    activeClipboardRelpaths_.clear();
+    for (const auto& r : relpaths) {
+        activeClipboardRelpaths_.insert(r);
+    }
+    FlushDeferredDeletesLocked();
+}
+
+void SqliteStorage::ReleaseActiveClipboardAssets() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    activeClipboardRelpaths_.clear();
+    FlushDeferredDeletesLocked();
+}
+
 std::vector<std::uint8_t> SqliteStorage::ReadAssetBytes(std::string_view relpath) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (memoryFallbackMode_) {
@@ -1021,8 +1456,11 @@ std::vector<std::uint8_t> SqliteStorage::ReadAssetBytes(std::string_view relpath
     }
 
     const auto size = std::filesystem::file_size(*fullPathOpt, ec);
-    if (ec || size == 0ULL) {
-        throw core::CacheFileMissingException("Managed cache file unreadable or empty");
+    if (ec) {
+        throw core::CacheFileMissingException("Managed cache file unreadable");
+    }
+    if (size == 0ULL) {
+        return {};
     }
 
     std::ifstream ifs(*fullPathOpt, std::ios::binary);
@@ -1074,27 +1512,112 @@ std::uint64_t SqliteStorage::ReconcileCache() {
 
     const std::filesystem::path imagesDir = cacheRoot_ / "images";
     std::error_code ec;
-    if (!std::filesystem::exists(imagesDir, ec) || ec) {
-        return 0;
+    std::uint64_t removedCount = 0;
+
+    if (std::filesystem::exists(imagesDir, ec) && !ec) {
+        for (const auto& entry : std::filesystem::directory_iterator(imagesDir, ec)) {
+            if (ec) {
+                break;
+            }
+            const std::filesystem::path p = entry.path();
+            if (IsReparsePointPath(p) || !entry.is_regular_file(ec) || ec) {
+                continue;
+            }
+
+            const std::u8string fileNameU8 = p.filename().u8string();
+            const std::string relpath = "images/" + std::string(reinterpret_cast<const char*>(fileNameU8.data()), fileNameU8.size());
+            if (!referenced.contains(relpath) && !activeClipboardRelpaths_.contains(relpath)) {
+                std::filesystem::remove(p, ec);
+                if (!ec) {
+                    ++removedCount;
+                }
+            }
+        }
     }
 
-    std::uint64_t removedCount = 0;
-    for (const auto& entry : std::filesystem::directory_iterator(imagesDir, ec)) {
-        if (ec) {
-            break;
-        }
-        const std::filesystem::path p = entry.path();
-        // 只清理受管目录内的普通文件，跳过重解析点与子目录
-        if (IsReparsePointPath(p) || !entry.is_regular_file(ec) || ec) {
-            continue;
+    // 同步对账受管文件快照目录（cache/files/），清理未引用孤儿文件、残留 .tmp 目录与空目录
+    const std::filesystem::path filesDir = cacheRoot_ / "files";
+    ec.clear();
+    if (std::filesystem::exists(filesDir, ec) && !ec) {
+        std::vector<std::filesystem::path> dirsToCheckEmpty;
+        for (const auto& groupEntry : std::filesystem::directory_iterator(filesDir, ec)) {
+            if (ec) {
+                break;
+            }
+            const std::filesystem::path groupPath = groupEntry.path();
+            if (IsReparsePointPath(groupPath)) {
+                continue;
+            }
+            const std::u8string groupNameU8 = groupPath.filename().u8string();
+            const std::string groupName(reinterpret_cast<const char*>(groupNameU8.data()), groupNameU8.size());
+
+            // 残留的 .tmp_* 目录为异常中断产物，直接清理
+            if (groupName.rfind(".tmp_", 0) == 0) {
+                std::filesystem::remove_all(groupPath, ec);
+                if (!ec) {
+                    ++removedCount;
+                }
+                continue;
+            }
+
+            if (groupEntry.is_regular_file(ec) && !ec) {
+                std::filesystem::remove(groupPath, ec);
+                if (!ec) {
+                    ++removedCount;
+                }
+                continue;
+            }
+
+            if (!groupEntry.is_directory(ec) || ec) {
+                continue;
+            }
+
+            for (const auto& ordEntry : std::filesystem::directory_iterator(groupPath, ec)) {
+                if (ec) {
+                    break;
+                }
+                const std::filesystem::path ordPath = ordEntry.path();
+                if (IsReparsePointPath(ordPath)) {
+                    continue;
+                }
+                if (!ordEntry.is_directory(ec) || ec) {
+                    std::filesystem::remove(ordPath, ec);
+                    if (!ec) {
+                        ++removedCount;
+                    }
+                    continue;
+                }
+
+                const std::u8string ordNameU8 = ordPath.filename().u8string();
+                const std::string ordName(reinterpret_cast<const char*>(ordNameU8.data()), ordNameU8.size());
+
+                for (const auto& fileEntry : std::filesystem::directory_iterator(ordPath, ec)) {
+                    if (ec) {
+                        break;
+                    }
+                    const std::filesystem::path fPath = fileEntry.path();
+                    if (IsReparsePointPath(fPath) || !fileEntry.is_regular_file(ec) || ec) {
+                        continue;
+                    }
+                    const std::u8string fNameU8 = fPath.filename().u8string();
+                    const std::string fName(reinterpret_cast<const char*>(fNameU8.data()), fNameU8.size());
+                    const std::string relpath = "files/" + groupName + "/" + ordName + "/" + fName;
+                    if (!referenced.contains(relpath) && !activeClipboardRelpaths_.contains(relpath)) {
+                        std::filesystem::remove(fPath, ec);
+                        if (!ec) {
+                            ++removedCount;
+                        }
+                    }
+                }
+                dirsToCheckEmpty.push_back(ordPath);
+            }
+            dirsToCheckEmpty.push_back(groupPath);
         }
 
-        const std::u8string fileNameU8 = p.filename().u8string();
-        const std::string relpath = "images/" + std::string(reinterpret_cast<const char*>(fileNameU8.data()), fileNameU8.size());
-        if (!referenced.contains(relpath)) {
-            std::filesystem::remove(p, ec);
-            if (!ec) {
-                ++removedCount;
+        for (const auto& dirPath : dirsToCheckEmpty) {
+            std::error_code dirEc;
+            if (!IsReparsePointPath(dirPath) && std::filesystem::is_empty(dirPath, dirEc) && !dirEc) {
+                std::filesystem::remove(dirPath, dirEc);
             }
         }
     }
@@ -1119,11 +1642,12 @@ std::vector<core::ClipSummary> SqliteStorage::ListSummaries(std::string_view sea
     std::vector<core::ClipSummary> summaries;
     StatementGuard stmt;
 
-    // 联表读取首个受管资源信息，分页仅读取文本前缀或展示名
+    // 联表读取首个受管资源与成员总数，分页仅读取文本前缀或首文件名
     std::string sql =
         "SELECT c.id, c.kind, c.bytes, c.last_ms, c.pinned, "
         "substr(COALESCE(c.body, ''), 1, 512), "
-        "COALESCE(a.display_name, ''), COALESCE(a.relpath, ''), COALESCE(a.format, '') "
+        "COALESCE(a.display_name, ''), COALESCE(a.relpath, ''), COALESCE(a.format, ''), "
+        "(SELECT COUNT(*) FROM asset ax WHERE ax.clip_id = c.id) "
         "FROM clip c "
         "LEFT JOIN asset a ON a.clip_id = c.id AND a.ordinal = 0 "
         "WHERE 1=1";
@@ -1132,7 +1656,7 @@ std::vector<core::ClipSummary> SqliteStorage::ListSummaries(std::string_view sea
     }
     if (!searchQuery.empty()) {
         sql += " AND ((c.kind='text' AND c.body LIKE ? ESCAPE '\\') "
-               "OR (c.kind<>'text' AND COALESCE(a.display_name, '') LIKE ? ESCAPE '\\'))";
+               "OR (c.kind<>'text' AND EXISTS (SELECT 1 FROM asset a2 WHERE a2.clip_id = c.id AND a2.display_name LIKE ? ESCAPE '\\')))";
     }
     sql += " ORDER BY c.pinned DESC, c.last_ms DESC, c.id DESC LIMIT ? OFFSET ?;";
 
@@ -1200,18 +1724,25 @@ std::vector<core::ClipSummary> SqliteStorage::ListSummaries(std::string_view sea
                 summary.primaryAssetFormat.assign(fmtPtr, static_cast<std::size_t>(fmtLen));
             }
 
-            // 探测缓存文件是否仍在，缺失时不阻断列表展示，仅置标记供界面提示与清理
-            if (summary.primaryAssetRelpath.empty()) {
-                summary.assetMissing = true;
-            } else if (memoryFallbackMode_) {
-                summary.assetMissing = !memoryAssetBlobs_.contains(summary.primaryAssetRelpath);
+            summary.assetCount = static_cast<std::uint32_t>(sqlite3_column_int(stmt.Get(), 9));
+            if (summary.kind == core::ClipKind::File) {
+                summary.previewText = modules::file::FileSnapshot::BuildGroupSummaryTitle(
+                    summary.previewText, summary.assetCount);
+                summary.assetMissing = !AreAllAssetsPresentLocked(summary.id);
             } else {
-                const auto fullPathOpt = ResolveManagedPathLocked(summary.primaryAssetRelpath);
-                std::error_code ec;
-                summary.assetMissing = !fullPathOpt.has_value() ||
-                                       IsReparsePointPath(*fullPathOpt) ||
-                                       !std::filesystem::is_regular_file(*fullPathOpt, ec) ||
-                                       static_cast<bool>(ec);
+                // 图片探测首个受管缓存文件是否存在，缺失时不阻断列表展示
+                if (summary.primaryAssetRelpath.empty()) {
+                    summary.assetMissing = true;
+                } else if (memoryFallbackMode_) {
+                    summary.assetMissing = !memoryAssetBlobs_.contains(summary.primaryAssetRelpath);
+                } else {
+                    const auto fullPathOpt = ResolveManagedPathLocked(summary.primaryAssetRelpath);
+                    std::error_code ec;
+                    summary.assetMissing = !fullPathOpt.has_value() ||
+                                           IsReparsePointPath(*fullPathOpt) ||
+                                           !std::filesystem::is_regular_file(*fullPathOpt, ec) ||
+                                           static_cast<bool>(ec);
+                }
             }
         }
 

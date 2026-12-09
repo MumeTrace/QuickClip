@@ -21,9 +21,11 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/models.h"
+#include "modules/file/file_snapshot.h"
 
 struct sqlite3;
 
@@ -148,6 +150,46 @@ public:
                              std::uint32_t maxHistoryCount,
                              std::uint64_t maxCacheBytes,
                              std::uint64_t maxImageBytes = core::kDefaultMaxImageBytes);
+
+    /**
+     * @brief 插入或去重合并一组已暂存到受管缓存的文件记录
+     * @details 若命中同摘要且逐项核对成员顺序、原文件名与字节内容一致则合并更新时间并清理冗余暂存目录；
+     *          若置顶配额已满或事务失败则回滚并清理本次暂存目录。
+     *
+     * @param staged 已由 FileSnapshot::StageGroup 完成原子暂存的文件组
+     * @param timestampMs UTC 毫秒时间戳
+     * @param maxHistoryCount 条数上限
+     * @param maxCacheBytes 总字节上限
+     * @return UpsertResult 入库结果与淘汰计数
+     */
+    UpsertResult UpsertFileGroup(const modules::file::StagedFileGroup& staged,
+                                 std::int64_t timestampMs,
+                                 std::uint32_t maxHistoryCount,
+                                 std::uint64_t maxCacheBytes);
+
+    /**
+     * @brief 解析文件组全部成员的受管快照完整路径（用于构造 CF_HDROP 回填）
+     * @details 只要组内任意一个成员缓存缺失，即抛出 CacheFileMissingException 禁用整组回填。
+     *
+     * @param clipId 文件组主记录 ID
+     * @param outRelpaths 输出对应的受管相对路径列表（供登记延后回收保护）
+     * @return std::vector<std::wstring> 按组内序号排列的受管快照完整宽字符路径
+     * @throws core::CacheFileMissingException 任意成员缺失或处于无磁盘路径的内存模式时抛出
+     */
+    std::vector<std::wstring> ResolveFileGroupPaths(std::int64_t clipId,
+                                                    std::vector<std::string>& outRelpaths) const;
+
+    /**
+     * @brief 登记当前系统剪贴板正在引用的受管资源路径集合，延后回收避免写回后立即淘汰导致粘贴失败
+     *
+     * @param relpaths 当前被系统剪贴板引用的受管相对路径列表
+     */
+    void SetActiveClipboardAssets(const std::vector<std::string>& relpaths) noexcept;
+
+    /**
+     * @brief 释放当前剪贴板引用保护并清理所有延后回收的待删受管缓存文件
+     */
+    void ReleaseActiveClipboardAssets() noexcept;
 
     /**
      * @brief 读取受管缓存中的资源原始字节
@@ -324,6 +366,28 @@ private:
     bool CompareAssetBytesLocked(std::string_view relpath, std::span<const std::uint8_t> expectedBytes) const noexcept;
 
     /**
+     * @brief 内部辅助：比较两个受管缓存文件的内容是否逐字节一致（支持 0 字节文件）
+     */
+    bool CompareTwoManagedAssetsLocked(std::string_view existingRelpath,
+                                       std::string_view stagedRelpath,
+                                       std::span<const std::uint8_t> stagedMemoryBytes) const noexcept;
+
+    /**
+     * @brief 内部辅助：检查单条文件记录的全部成员受管缓存是否完整存在
+     */
+    bool AreAllAssetsPresentLocked(std::int64_t clipId) const noexcept;
+
+    /**
+     * @brief 内部辅助：清理不再受保护的延后待删受管缓存文件
+     */
+    void FlushDeferredDeletesLocked() noexcept;
+
+    /**
+     * @brief 内部辅助：安全清理指定组相对目录（files/<groupId>）下已空的受管子目录
+     */
+    void CleanupEmptyFileGroupDirsLocked(const std::filesystem::path& deletedFilePath) noexcept;
+
+    /**
      * @brief 内部辅助：查询指定记录关联的所有 asset 行
      *
      * @param clipId 记录主键 ID
@@ -354,6 +418,10 @@ private:
     std::filesystem::path cacheRoot_;
     /** 内存临时降级模式下的资源载荷表（key 为 relpath） */
     std::unordered_map<std::string, std::vector<std::uint8_t>> memoryAssetBlobs_;
+    /** 当前系统剪贴板仍引用的受管相对路径集合（避免写回后立即淘汰导致粘贴失效） */
+    std::unordered_set<std::string> activeClipboardRelpaths_;
+    /** 已从数据库移除但因剪贴板仍在引用而延后回收的受管相对路径集合 */
+    std::unordered_set<std::string> deferredDeleteRelpaths_;
 };
 
 }  // namespace quickclip::storage

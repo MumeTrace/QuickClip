@@ -199,7 +199,10 @@ int Application::Run(HINSTANCE instance) {
     trayIcon_.Create(window_.Handle(), std::move(trayCallbacks));
 
     RebindHotkeys(true);
-    monitor_->Start(instance, config_.maxTextBytes, config_.maxImageBytes);
+    monitor_->SetExternalClipboardChangeCallback([this]() {
+        storage_.ReleaseActiveClipboardAssets();
+    });
+    monitor_->Start(instance, config_.maxTextBytes, config_.maxImageBytes, config_.maxFileGroupCount);
 
     // 8. 进入主事件循环
     const int exitCode = window_.RunMessageLoop();
@@ -346,7 +349,7 @@ void Application::ResetDefaultSettings() {
         pipeline_->UpdateConfig(config_);
     }
     if (monitor_) {
-        monitor_->SetLimits(config_.maxTextBytes, config_.maxImageBytes);
+        monitor_->SetLimits(config_.maxTextBytes, config_.maxImageBytes, config_.maxFileGroupCount);
     }
     trayIcon_.UpdateTooltip(config_.paused);
     core::ConfigManager::Save(configFilePath_, config_);
@@ -382,7 +385,9 @@ clipboard::PasteOutcome Application::CommitClip(std::int64_t clipId, bool autoPa
         }
         const clipboard::PasteOutcome outcome =
             monitor_->WriteTextAndOptionallyPaste(itemOpt->body, targetWindow, autoPaste);
-        if (outcome == clipboard::PasteOutcome::WriteFailed && autoPaste) {
+        if (outcome != clipboard::PasteOutcome::WriteFailed) {
+            storage_.ReleaseActiveClipboardAssets();
+        } else if (autoPaste) {
             window_.ShowAndFocus();
         }
         return outcome;
@@ -425,8 +430,42 @@ clipboard::PasteOutcome Application::CommitClip(std::int64_t clipId, bool autoPa
         }
         const clipboard::PasteOutcome outcome =
             monitor_->WriteImageAndOptionallyPaste(rawImageBytes, *fmtOpt, targetWindow, autoPaste);
-        if (outcome == clipboard::PasteOutcome::WriteFailed && autoPaste) {
+        if (outcome != clipboard::PasteOutcome::WriteFailed) {
+            storage_.ReleaseActiveClipboardAssets();
+        } else if (autoPaste) {
             window_.ShowAndFocus();
+        }
+        return outcome;
+    }
+
+    if (itemOpt->kind == core::ClipKind::File) {
+        std::vector<std::string> relpaths;
+        std::vector<std::wstring> snapshotPaths;
+        try {
+            snapshotPaths = storage_.ResolveFileGroupPaths(clipId, relpaths);
+        } catch (const core::CacheFileMissingException&) {
+            core::Logger::Instance().Log(
+                core::LogLevel::Warn,
+                {"storage", core::ErrorCodeToString(core::ErrorCode::CacheFileMissing), -1, 1});
+            if (mainWindow_) {
+                mainWindow_->ShowStatusBanner("文件缓存已失效，整组不可回填，可删除该条记录");
+                mainWindow_->MarkDirty();
+            }
+            return clipboard::PasteOutcome::WriteFailed;
+        }
+
+        // 写回前登记受管快照延后回收保护，避免写回后立即淘汰导致目标粘贴失败
+        storage_.SetActiveClipboardAssets(relpaths);
+        if (autoPaste) {
+            window_.Hide();
+        }
+        const clipboard::PasteOutcome outcome =
+            monitor_->WriteFilesAndOptionallyPaste(snapshotPaths, targetWindow, autoPaste);
+        if (outcome == clipboard::PasteOutcome::WriteFailed) {
+            storage_.ReleaseActiveClipboardAssets();
+            if (autoPaste) {
+                window_.ShowAndFocus();
+            }
         }
         return outcome;
     }

@@ -49,16 +49,16 @@ std::string FormatByteSize(std::uint64_t bytes) {
 }
 
 /**
- * @brief 获取记录类型短标签
- *
- * @param kind 记录类型
- * @return 类型中文短名
+ * @brief 获取记录类型短标签（区分文本、图片、压缩包与文件）
  */
-const char* KindBadgeLabel(core::ClipKind kind) noexcept {
-    switch (kind) {
+const char* KindBadgeLabel(const core::ClipSummary& item) noexcept {
+    switch (item.kind) {
         case core::ClipKind::Image:
             return "图片";
         case core::ClipKind::File:
+            if (item.assetCount <= 1U && item.primaryAssetFormat == "archive") {
+                return "压缩包";
+            }
             return "文件";
         case core::ClipKind::Text:
         default:
@@ -234,6 +234,7 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
     ImGui::PushID(static_cast<int>((item.id >> 31) & 0x7FFFFFFFLL));
 
     const bool isSelected = (item.id == selectedClipId_);
+    const bool isExpanded = (item.kind == core::ClipKind::File && expandedFileMembers_.contains(item.id));
     const ImVec4 cardBg = isSelected ? kBrandBlueSelectedBg : kWhite;
     const ImVec4 cardBorder = isSelected ? kBrandBlue : kCardBorder;
 
@@ -242,9 +243,13 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
 
-    // 每张卡片采用固定简洁高度，保持滚动顺滑且视觉层次整齐
-    constexpr float kCardHeight = 76.0f;
-    ImGui::BeginChild("##card", ImVec2(0.0f, kCardHeight), true,
+    // 普通卡片保持固定高度；文件组展开成员时按成员数量动态延展高度
+    float cardHeight = 76.0f;
+    if (isExpanded) {
+        const std::size_t memberRows = std::min<std::size_t>(expandedFileMembers_[item.id].size(), 8U);
+        cardHeight += 10.0f + static_cast<float>(memberRows) * 20.0f;
+    }
+    ImGui::BeginChild("##card", ImVec2(0.0f, cardHeight), true,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
     // 选中卡片左侧绘制 3px 品牌蓝竖条指示
@@ -268,7 +273,7 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.918f, 0.949f, 1.000f, 1.00f));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.918f, 0.949f, 1.000f, 1.00f));
     ImGui::PushStyleColor(ImGuiCol_Text, kBrandBlue);
-    ImGui::SmallButton(KindBadgeLabel(item.kind));
+    ImGui::SmallButton(KindBadgeLabel(item));
     ImGui::PopStyleColor(4);
 
     if (item.pinned) {
@@ -285,12 +290,15 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
     const std::string sizeText = FormatByteSize(item.bytes);
     ImGui::TextColored(kTextMuted, "%s", sizeText.c_str());
 
-    // 右侧对齐的紧凑操作按钮（置顶 / 复制 / 删除）
+    // 右侧对齐的紧凑操作按钮（多文件展开 / 置顶 / 复制 / 删除）
+    const bool showExpandBtn = (item.kind == core::ClipKind::File && item.assetCount > 1U);
+    const char* expandLabel = isExpanded ? "收起" : "展开";
     const char* pinLabel = item.pinned ? "取消" : "置顶";
+    const float expandW = showExpandBtn ? (ImGui::CalcTextSize(expandLabel).x + 16.0f) : 0.0f;
     const float pinW = ImGui::CalcTextSize(pinLabel).x + 12.0f;
     const float copyW = ImGui::CalcTextSize("复制").x + 12.0f;
     const float delW = ImGui::CalcTextSize("删").x + 12.0f;
-    const float actionsWidth = pinW + copyW + delW + 8.0f;
+    const float actionsWidth = expandW + pinW + copyW + delW + 8.0f;
     const float rightStart = ImGui::GetWindowContentRegionMax().x - actionsWidth;
     if (rightStart > ImGui::GetCursorPosX() + 4.0f) {
         ImGui::SameLine();
@@ -304,6 +312,22 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.93f, 0.98f, 1.00f));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.84f, 0.89f, 0.97f, 1.00f));
     ImGui::PushStyleColor(ImGuiCol_Text, kTextMuted);
+
+    if (showExpandBtn) {
+        if (ImGui::SmallButton(expandLabel)) {
+            actionButtonClicked = true;
+            if (isExpanded) {
+                expandedFileMembers_.erase(item.id);
+            } else {
+                // 仅在点击展开时按需查询成员列表，不提前加载所有组内文件详情
+                const auto fullOpt = storage_.GetById(item.id);
+                if (fullOpt.has_value()) {
+                    expandedFileMembers_[item.id] = fullOpt->assets;
+                }
+            }
+        }
+        ImGui::SameLine(0.0f, 4.0f);
+    }
 
     if (ImGui::SmallButton(pinLabel)) {
         actionButtonClicked = true;
@@ -390,6 +414,36 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
             ImGui::PopStyleColor();
         }
         ImGui::PopTextWrapPos();
+    } else if (item.kind == core::ClipKind::File) {
+        // 文件条目仅展示原文件名、项数与缓存状态，不暴露完整私有路径，也不自动打开文件
+        ImGui::PushTextWrapPos(bodyStart.x + bodyAvail.x);
+        if (item.assetMissing) {
+            ImGui::TextColored(kDangerRed, "文件缓存已失效（不可回填，可删除）");
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Text, kTextPrimary);
+            ImGui::TextUnformatted(item.previewText.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopTextWrapPos();
+
+        if (isExpanded) {
+            const auto expIt = expandedFileMembers_.find(item.id);
+            if (expIt != expandedFileMembers_.end()) {
+                ImGui::SetCursorScreenPos(ImVec2(bodyStart.x, bodyStart.y + 38.0f));
+                ImGui::Separator();
+                std::size_t shown = 0;
+                for (const auto& member : expIt->second) {
+                    if (shown >= 8U) {
+                        break;
+                    }
+                    const std::string line =
+                        std::string(member.format == "archive" ? "[压缩包] " : "[文件] ") +
+                        member.displayName + " (" + FormatByteSize(member.bytes) + ")";
+                    ImGui::TextColored(kTextMuted, "%s", line.c_str());
+                    ++shown;
+                }
+            }
+        }
     } else {
         ImGui::PushStyleColor(ImGuiCol_Text, kTextPrimary);
         ImGui::PushTextWrapPos(bodyStart.x + bodyAvail.x);
@@ -452,6 +506,7 @@ void MainWindow::DeleteItemAt(std::size_t index) {
     }
 
     if (storage_.DeleteById(targetId)) {
+        expandedFileMembers_.erase(targetId);
         if (thumbnailCache_ != nullptr) {
             thumbnailCache_->Invalidate(targetId);
         }
@@ -617,11 +672,11 @@ void MainWindow::Render(bool imeComposing) {
         if (activeTab_ == ClipCategoryTab::Image) {
             ImGui::TextWrapped("暂无图片历史记录。\n截图或复制图片即可自动无损收录，单击卡片写回原图。");
         } else if (activeTab_ == ClipCategoryTab::File) {
-            ImGui::TextWrapped("文件与压缩包复制捕获将在后续阶段接入。");
+            ImGui::TextWrapped("暂无文件历史记录。\n复制本地普通文件或压缩包（最多 32 个、总计 64 MiB）即可自动收录。");
         } else if (searchBuffer_[0] != '\0') {
             ImGui::TextWrapped("没有匹配的历史记录。");
         } else {
-            ImGui::TextWrapped("暂无剪贴板历史记录。\n复制文本、图片或截图即可自动收录，按 Enter 或单击即可写回粘贴。");
+            ImGui::TextWrapped("暂无剪贴板历史记录。\n复制文本、图片、截图或本地文件即可自动收录，按 Enter 或单击写回粘贴。");
         }
         ImGui::PopStyleColor();
     } else {

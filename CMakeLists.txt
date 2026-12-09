@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(QuickClip
-    VERSION 1.2.0
+    VERSION 1.3.0
     DESCRIPTION "Lightweight Windows Clipboard History Manager"
     LANGUAGES C CXX
 )
@@ -68,6 +68,7 @@ add_library(quickclip_core STATIC
     src/core/config.cpp
     src/modules/text/text_codec.cpp
     src/modules/image/image_codec.cpp
+    src/modules/file/file_snapshot.cpp
     src/clipboard/privacy_policy.cpp
     src/clipboard/clipboard_pipeline.cpp
     src/storage/sqlite_storage.cpp
