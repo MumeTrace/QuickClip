@@ -63,6 +63,18 @@ public:
     GlobalMemGuard(const GlobalMemGuard&) = delete;
     GlobalMemGuard& operator=(const GlobalMemGuard&) = delete;
 
+    GlobalMemGuard(GlobalMemGuard&& other) noexcept : handle_(other.handle_) {
+        other.handle_ = nullptr;
+    }
+
+    GlobalMemGuard& operator=(GlobalMemGuard&& other) noexcept {
+        if (this != &other) {
+            Reset(other.handle_);
+            other.handle_ = nullptr;
+        }
+        return *this;
+    }
+
     HGLOBAL Get() const noexcept { return handle_; }
 
     /**
@@ -174,19 +186,23 @@ Win32ClipboardMonitor::~Win32ClipboardMonitor() {
     Stop();
 }
 
-bool Win32ClipboardMonitor::Start(HINSTANCE instance, std::uint64_t maxTextBytes) {
+bool Win32ClipboardMonitor::Start(HINSTANCE instance,
+                                  std::uint64_t maxTextBytes,
+                                  std::uint64_t maxImageBytes) {
     if (hwnd_ != nullptr) {
         return true;
     }
 
     instance_ = instance;
     maxTextBytes_ = maxTextBytes;
+    maxImageBytes_ = maxImageBytes;
 
-    // 预注册 Windows 标准隐私标记格式与进程内自写标记格式
+    // 预注册 Windows 标准隐私标记格式、原生 PNG 格式与进程内自写标记格式
     fmtExcludeMonitor_ = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
     fmtIncludeHistory_ = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
     fmtCloudUpload_ = RegisterClipboardFormatW(L"CanUploadClipboardContentToCloud");
     fmtPng_ = RegisterClipboardFormatW(L"PNG");
+    fmtMimePng_ = RegisterClipboardFormatW(L"image/png");
     fmtSelfMarker_ = RegisterClipboardFormatW(L"QuickClip.InternalWriteMarker");
 
     WNDCLASSEXW wc{};
@@ -251,8 +267,9 @@ void Win32ClipboardMonitor::Stop() {
     core::Logger::Instance().Log(core::LogLevel::Info, {"clipboard", "LISTENER_STOPPED", -1, 1});
 }
 
-void Win32ClipboardMonitor::SetMaxTextBytes(std::uint64_t maxTextBytes) noexcept {
+void Win32ClipboardMonitor::SetLimits(std::uint64_t maxTextBytes, std::uint64_t maxImageBytes) noexcept {
     maxTextBytes_ = maxTextBytes;
+    maxImageBytes_ = maxImageBytes;
 }
 
 LRESULT CALLBACK Win32ClipboardMonitor::WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -387,15 +404,105 @@ bool Win32ClipboardMonitor::TryCaptureSnapshot(DWORD expectedSeq) {
         return true;
     }
 
-    // 2. 格式优先级判定：当前版本对文件与原生图片仅做识别跳过，避免把文件列表当纯文本处理
-    const bool hasFileDrop = (IsClipboardFormatAvailable(CF_HDROP) != FALSE);
-    const bool hasNativeImage =
-        (fmtPng_ != 0 && IsClipboardFormatAvailable(fmtPng_) != FALSE) ||
-        (IsClipboardFormatAvailable(CF_DIBV5) != FALSE) ||
-        (IsClipboardFormatAvailable(CF_DIB) != FALSE);
-    if (hasFileDrop || hasNativeImage) {
+    // 2. 格式优先级判定：文件列表暂跳过；原生图片优先 PNG -> DIBV5 -> DIB，一次复制只建一条记录
+    if (IsClipboardFormatAvailable(CF_HDROP) != FALSE) {
         lastProcessedSeq_ = seqBefore;
         policy_.RecordSkip(core::SkipReason::UnsupportedFormat);
+        return true;
+    }
+
+    auto tryReadFormatBytesLocked = [](UINT formatId, std::uint64_t maxSize, std::vector<std::uint8_t>& outBytes, core::SkipReason& outErr) -> bool {
+        outErr = core::SkipReason::None;
+        HANDLE hData = GetClipboardData(formatId);
+        if (hData == nullptr) {
+            outErr = core::SkipReason::InvalidEncoding;
+            return false;
+        }
+        const SIZE_T rawSize = GlobalSize(hData);
+        if (rawSize == 0) {
+            outErr = core::SkipReason::EmptyPayload;
+            return false;
+        }
+        if (static_cast<std::uint64_t>(rawSize) > maxSize) {
+            outErr = core::SkipReason::SizeLimitExceeded;
+            return false;
+        }
+        const void* lockedPtr = GlobalLock(hData);
+        if (lockedPtr == nullptr) {
+            outErr = core::SkipReason::InvalidEncoding;
+            return false;
+        }
+        outBytes.resize(static_cast<std::size_t>(rawSize));
+        std::memcpy(outBytes.data(), lockedPtr, static_cast<std::size_t>(rawSize));
+        GlobalUnlock(hData);
+        return true;
+    };
+
+    const bool hasPng =
+        (fmtPng_ != 0 && IsClipboardFormatAvailable(fmtPng_) != FALSE) ||
+        (fmtMimePng_ != 0 && IsClipboardFormatAvailable(fmtMimePng_) != FALSE);
+    const bool hasDibV5 = (IsClipboardFormatAvailable(CF_DIBV5) != FALSE);
+    const bool hasDib = (IsClipboardFormatAvailable(CF_DIB) != FALSE);
+
+    if (hasPng || hasDibV5 || hasDib) {
+        ImageCaptureTask imgTask;
+        imgTask.sequenceNumber = seqBefore;
+        imgTask.policyEpoch = captureEpoch;
+        imgTask.capturedMs = CurrentUtcMillis();
+
+        bool captured = false;
+        core::SkipReason imgErr = core::SkipReason::InvalidEncoding;
+
+        // 优先提取可验证的原生 PNG；若 PNG 头校验失败再尝试降级读取 DIBV5 / DIB
+        if (!captured && fmtPng_ != 0 && IsClipboardFormatAvailable(fmtPng_) != FALSE) {
+            std::vector<std::uint8_t> buf;
+            if (tryReadFormatBytesLocked(fmtPng_, maxImageBytes_, buf, imgErr) &&
+                modules::image::ImageCodec::InspectHeader(buf, modules::image::ImagePayloadFormat::Png, maxImageBytes_).valid) {
+                imgTask.format = modules::image::ImagePayloadFormat::Png;
+                imgTask.rawBytes = std::move(buf);
+                captured = true;
+            }
+        }
+        if (!captured && fmtMimePng_ != 0 && IsClipboardFormatAvailable(fmtMimePng_) != FALSE) {
+            std::vector<std::uint8_t> buf;
+            if (tryReadFormatBytesLocked(fmtMimePng_, maxImageBytes_, buf, imgErr) &&
+                modules::image::ImageCodec::InspectHeader(buf, modules::image::ImagePayloadFormat::Png, maxImageBytes_).valid) {
+                imgTask.format = modules::image::ImagePayloadFormat::Png;
+                imgTask.rawBytes = std::move(buf);
+                captured = true;
+            }
+        }
+        if (!captured && hasDibV5) {
+            std::vector<std::uint8_t> buf;
+            if (tryReadFormatBytesLocked(CF_DIBV5, maxImageBytes_, buf, imgErr)) {
+                imgTask.format = modules::image::ImagePayloadFormat::DibV5;
+                imgTask.rawBytes = std::move(buf);
+                captured = true;
+            }
+        }
+        if (!captured && hasDib) {
+            std::vector<std::uint8_t> buf;
+            if (tryReadFormatBytesLocked(CF_DIB, maxImageBytes_, buf, imgErr)) {
+                imgTask.format = modules::image::ImagePayloadFormat::Dib;
+                imgTask.rawBytes = std::move(buf);
+                captured = true;
+            }
+        }
+
+        if (!captured) {
+            lastProcessedSeq_ = seqBefore;
+            policy_.RecordSkip(imgErr != core::SkipReason::None ? imgErr : core::SkipReason::InvalidEncoding);
+            return true;
+        }
+
+        const DWORD seqAfter = GetClipboardSequenceNumber();
+        if (seqAfter != seqBefore) {
+            policy_.RecordSkip(core::SkipReason::SequenceSuperseded);
+            return true;
+        }
+
+        lastProcessedSeq_ = seqBefore;
+        pipeline_.EnqueueImage(std::move(imgTask));
         return true;
     }
 
@@ -644,6 +751,30 @@ bool Win32ClipboardMonitor::SendCtrlVInput() noexcept {
     return sent == 4;
 }
 
+PasteOutcome Win32ClipboardMonitor::DispatchAutoPaste(HWND targetWindow) noexcept {
+    // 自动粘贴前检查目标窗口存活、前台切换与 UIPI 权限边界
+    if (targetWindow == nullptr || !IsWindow(targetWindow) || IsWindowElevatedComparedToSelf(targetWindow)) {
+        core::Logger::Instance().Log(core::LogLevel::Info, {"clipboard", "PASTE_DEGRADED_UIPI_OR_INVALID", -1, 1});
+        return PasteOutcome::CopiedManualPasteRequired;
+    }
+
+    SetForegroundWindow(targetWindow);
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+
+    // 目标窗口未成功获得焦点时（如已最小化或焦点被抢占），不向当前窗口发送 Ctrl+V
+    if (GetForegroundWindow() != targetWindow) {
+        core::Logger::Instance().Log(core::LogLevel::Info, {"clipboard", "PASTE_DEGRADED_FOCUS_MISMATCH", -1, 1});
+        return PasteOutcome::CopiedManualPasteRequired;
+    }
+
+    if (!SendCtrlVInput()) {
+        core::Logger::Instance().Log(core::LogLevel::Warn, {"clipboard", "PASTE_DEGRADED_SENDINPUT_BLOCKED", -1, 1});
+        return PasteOutcome::CopiedManualPasteRequired;
+    }
+
+    return PasteOutcome::CopiedAndPasteSent;
+}
+
 PasteOutcome Win32ClipboardMonitor::WriteTextAndOptionallyPaste(std::string_view utf8Text,
                                                                 HWND targetWindow,
                                                                 bool autoPaste) {
@@ -725,27 +856,123 @@ PasteOutcome Win32ClipboardMonitor::WriteTextAndOptionallyPaste(std::string_view
         return PasteOutcome::CopiedOnly;
     }
 
-    // 4. 自动粘贴前检查目标窗口存活、前台切换与 UIPI 权限边界
-    if (targetWindow == nullptr || !IsWindow(targetWindow) || IsWindowElevatedComparedToSelf(targetWindow)) {
-        core::Logger::Instance().Log(core::LogLevel::Info, {"clipboard", "PASTE_DEGRADED_UIPI_OR_INVALID", -1, 1});
-        return PasteOutcome::CopiedManualPasteRequired;
+    return DispatchAutoPaste(targetWindow);
+}
+
+PasteOutcome Win32ClipboardMonitor::WriteImageAndOptionallyPaste(std::span<const std::uint8_t> rawBytes,
+                                                                 modules::image::ImagePayloadFormat format,
+                                                                 HWND targetWindow,
+                                                                 bool autoPaste) {
+    if (rawBytes.empty()) {
+        return PasteOutcome::WriteFailed;
     }
 
-    SetForegroundWindow(targetWindow);
-    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    auto allocGlobalCopy = [](std::span<const std::uint8_t> bytes) -> GlobalMemGuard {
+        GlobalMemGuard mem(GlobalAlloc(GMEM_MOVEABLE, bytes.size()));
+        if (mem.Get() == nullptr) {
+            return mem;
+        }
+        void* ptr = GlobalLock(mem.Get());
+        if (ptr == nullptr) {
+            mem.Reset(nullptr);
+            return mem;
+        }
+        std::memcpy(ptr, bytes.data(), bytes.size());
+        GlobalUnlock(mem.Get());
+        return mem;
+    };
 
-    // 目标窗口未成功获得焦点时（如已最小化或焦点被抢占），不向当前窗口发送 Ctrl+V
-    if (GetForegroundWindow() != targetWindow) {
-        core::Logger::Instance().Log(core::LogLevel::Info, {"clipboard", "PASTE_DEGRADED_FOCUS_MISMATCH", -1, 1});
-        return PasteOutcome::CopiedManualPasteRequired;
+    // 1. 提前在锁外准备好所有待写入的可移动内存块
+    GlobalMemGuard primaryMem = allocGlobalCopy(rawBytes);
+    if (primaryMem.Get() == nullptr) {
+        return PasteOutcome::WriteFailed;
     }
 
-    if (!SendCtrlVInput()) {
-        core::Logger::Instance().Log(core::LogLevel::Warn, {"clipboard", "PASTE_DEGRADED_SENDINPUT_BLOCKED", -1, 1});
-        return PasteOutcome::CopiedManualPasteRequired;
+    // 原生 PNG 回填时，同时从原图解码构造兼容 CF_DIB；若转换失败则直接返回失败，不伪造成功
+    GlobalMemGuard compatDibMem;
+    if (format == modules::image::ImagePayloadFormat::Png) {
+        const auto decoded = modules::image::ImageCodec::ValidateAndDecode(rawBytes, format, maxImageBytes_);
+        if (!decoded.success) {
+            return PasteOutcome::WriteFailed;
+        }
+        const auto dibOpt = modules::image::ImageCodec::BuildCompatibleDib(decoded.image);
+        if (!dibOpt.has_value()) {
+            return PasteOutcome::WriteFailed;
+        }
+        compatDibMem = allocGlobalCopy(*dibOpt);
+        if (compatDibMem.Get() == nullptr) {
+            return PasteOutcome::WriteFailed;
+        }
     }
 
-    return PasteOutcome::CopiedAndPasteSent;
+    GlobalMemGuard markerMem;
+    if (fmtSelfMarker_ != 0) {
+        const std::uint64_t token = selfWriteGuard_.ProcessToken();
+        markerMem = allocGlobalCopy(
+            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(&token), sizeof(token)));
+    }
+
+    // 2. 退避打开剪贴板并原子写入原图载荷与兼容位图
+    bool writeSucceeded = false;
+    DWORD writtenSeq = 0;
+    for (int attempt = 0; attempt < kMaxRetryCount; ++attempt) {
+        ClipboardLockGuard lock(hwnd_);
+        if (!lock.IsLocked()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(kRetryIntervalMs));
+            continue;
+        }
+
+        if (!EmptyClipboard()) {
+            return PasteOutcome::WriteFailed;
+        }
+
+        if (format == modules::image::ImagePayloadFormat::Png) {
+            if (fmtPng_ == 0 || SetClipboardData(fmtPng_, primaryMem.Get()) == nullptr) {
+                return PasteOutcome::WriteFailed;
+            }
+            primaryMem.Release();
+
+            if (SetClipboardData(CF_DIB, compatDibMem.Get()) == nullptr) {
+                return PasteOutcome::WriteFailed;
+            }
+            compatDibMem.Release();
+        } else if (format == modules::image::ImagePayloadFormat::DibV5) {
+            if (SetClipboardData(CF_DIBV5, primaryMem.Get()) == nullptr) {
+                return PasteOutcome::WriteFailed;
+            }
+            primaryMem.Release();
+        } else {
+            if (SetClipboardData(CF_DIB, primaryMem.Get()) == nullptr) {
+                return PasteOutcome::WriteFailed;
+            }
+            primaryMem.Release();
+        }
+
+        if (fmtSelfMarker_ != 0 && markerMem.Get() != nullptr) {
+            if (SetClipboardData(fmtSelfMarker_, markerMem.Get()) != nullptr) {
+                markerMem.Release();
+            }
+        }
+
+        writtenSeq = GetClipboardSequenceNumber();
+        writeSucceeded = true;
+        break;
+    }
+
+    if (!writeSucceeded) {
+        core::Logger::Instance().Log(
+            core::LogLevel::Warn,
+            {"clipboard", core::ErrorCodeToString(core::ErrorCode::ClipboardBusy), -1, kMaxRetryCount});
+        return PasteOutcome::WriteFailed;
+    }
+
+    selfWriteGuard_.ArmOneShot(writtenSeq);
+
+    if (!autoPaste) {
+        return PasteOutcome::CopiedOnly;
+    }
+
+    return DispatchAutoPaste(targetWindow);
 }
 
 }  // namespace quickclip::clipboard

@@ -46,10 +46,11 @@ int Application::Run(HINSTANCE instance) {
     config_ = core::ConfigManager::Load(configFilePath_, dataDir);
     privacyPolicy_.UpdateFromConfig(config_);
 
-    // 3. 打开 SQLite 数据库；若数据库损坏或磁盘异常，保留原文件并降级为内存临时模式
+    // 3. 打开 SQLite 数据库并执行缓存孤儿对账；若数据库损坏或磁盘异常，保留原文件并降级为内存临时模式
     const std::filesystem::path dbPath = dataDir / "quickclip.db";
     try {
         storage_.Open(dbPath);
+        storage_.ReconcileCache();
     } catch (const core::StorageException& ex) {
         core::Logger::Instance().Log(
             core::LogLevel::Error,
@@ -77,6 +78,9 @@ int Application::Run(HINSTANCE instance) {
     uiActions.onHideWindow = [this]() { window_.Hide(); };
     uiActions.isPaused = [this]() { return privacyPolicy_.IsPaused(); };
     mainWindow_ = std::make_unique<ui::MainWindow>(storage_, std::move(uiActions));
+    thumbnailCache_ = std::make_unique<ui::ImageThumbnailCache>(storage_);
+    thumbnailCache_->SetReadyCallback([this]() { window_.NotifyDataChanged(); });
+    mainWindow_->SetThumbnailCache(thumbnailCache_.get());
 
     ui::SettingsActions settingsActions;
     settingsActions.onApplyLimits = [this](std::uint32_t maxCount, std::uint64_t maxBytes, std::uint64_t& outEvicted) {
@@ -98,6 +102,9 @@ int Application::Run(HINSTANCE instance) {
 
     ui::WindowCallbacks windowCallbacks;
     windowCallbacks.onRender = [this](bool imeComposing) {
+        if (thumbnailCache_) {
+            thumbnailCache_->PumpUploads(window_.Device());
+        }
         if (showingSettings_) {
             if (settingsWindow_) {
                 settingsWindow_->Render();
@@ -107,12 +114,20 @@ int Application::Run(HINSTANCE instance) {
         }
     };
     windowCallbacks.onBeforeShow = [this]() {
+        if (thumbnailCache_) {
+            thumbnailCache_->SetWindowVisible(true);
+        }
         if (showingSettings_) {
             if (settingsWindow_) {
                 settingsWindow_->MarkDirty();
             }
         } else if (mainWindow_) {
             mainWindow_->OnWindowShown();
+        }
+    };
+    windowCallbacks.onBeforeHide = [this]() {
+        if (thumbnailCache_) {
+            thumbnailCache_->SetWindowVisible(false);
         }
     };
     windowCallbacks.hasActiveModal = [this]() {
@@ -162,8 +177,11 @@ int Application::Run(HINSTANCE instance) {
         window_.NotifyDataChanged();
     });
 
-    // 7. 启动后台管线、注册系统托盘、绑定全局热键（含 Win+V 精准接管与气泡提示）与剪贴板监听
+    // 7. 启动后台管线、缩略图解码线程、注册系统托盘、绑定全局热键与剪贴板监听
     pipeline_->Start();
+    if (thumbnailCache_) {
+        thumbnailCache_->Start();
+    }
 
     TrayCallbacks trayCallbacks;
     trayCallbacks.onToggleWindow = [this]() {
@@ -181,7 +199,7 @@ int Application::Run(HINSTANCE instance) {
     trayIcon_.Create(window_.Handle(), std::move(trayCallbacks));
 
     RebindHotkeys(true);
-    monitor_->Start(instance, config_.maxTextBytes);
+    monitor_->Start(instance, config_.maxTextBytes, config_.maxImageBytes);
 
     // 8. 进入主事件循环
     const int exitCode = window_.RunMessageLoop();
@@ -202,10 +220,15 @@ void Application::Shutdown() noexcept {
         monitor_.reset();
     }
 
-    // 2. 停止后台解码与入库工作线程
+    // 2. 停止后台解码与缩略图工作线程
     if (pipeline_) {
         pipeline_->Stop();
         pipeline_.reset();
+    }
+    if (thumbnailCache_) {
+        thumbnailCache_->Stop();
+        thumbnailCache_->ClearGpuTextures();
+        thumbnailCache_.reset();
     }
 
     // 3. 注销热键、卸载低级键盘钩子并移除托盘图标
@@ -323,7 +346,7 @@ void Application::ResetDefaultSettings() {
         pipeline_->UpdateConfig(config_);
     }
     if (monitor_) {
-        monitor_->SetMaxTextBytes(config_.maxTextBytes);
+        monitor_->SetLimits(config_.maxTextBytes, config_.maxImageBytes);
     }
     trayIcon_.UpdateTooltip(config_.paused);
     core::ConfigManager::Save(configFilePath_, config_);
@@ -339,30 +362,76 @@ void Application::ClearHistory(bool includePinned) {
     // 先推进策略代次取消所有在途捕获任务，再执行逻辑清空（不动当前系统剪贴板）
     privacyPolicy_.AdvanceEpoch();
     storage_.ClearHistory(includePinned);
+    if (thumbnailCache_) {
+        thumbnailCache_->ClearGpuTextures();
+    }
     window_.NotifyDataChanged();
 }
 
 clipboard::PasteOutcome Application::CommitClip(std::int64_t clipId, bool autoPaste) {
     const auto itemOpt = storage_.GetById(clipId);
-    if (!itemOpt.has_value() || itemOpt->kind != core::ClipKind::Text) {
+    if (!itemOpt.has_value()) {
         return clipboard::PasteOutcome::WriteFailed;
     }
 
-    // 自动粘贴前先隐藏自身窗口，再向唤出前记录的目标窗口写回与发送粘贴
     HWND targetWindow = window_.PreviousForegroundWindow();
-    if (autoPaste) {
-        window_.Hide();
+
+    if (itemOpt->kind == core::ClipKind::Text) {
+        if (autoPaste) {
+            window_.Hide();
+        }
+        const clipboard::PasteOutcome outcome =
+            monitor_->WriteTextAndOptionallyPaste(itemOpt->body, targetWindow, autoPaste);
+        if (outcome == clipboard::PasteOutcome::WriteFailed && autoPaste) {
+            window_.ShowAndFocus();
+        }
+        return outcome;
     }
 
-    const clipboard::PasteOutcome outcome =
-        monitor_->WriteTextAndOptionallyPaste(itemOpt->body, targetWindow, autoPaste);
+    if (itemOpt->kind == core::ClipKind::Image) {
+        if (itemOpt->assets.empty()) {
+            if (mainWindow_) {
+                mainWindow_->ShowStatusBanner("原图片缓存已失效，可删除该条记录");
+                mainWindow_->MarkDirty();
+            }
+            return clipboard::PasteOutcome::WriteFailed;
+        }
 
-    if (outcome == clipboard::PasteOutcome::WriteFailed && autoPaste) {
-        // 写回失败时重新显示窗口以保持当前选区与上下文
-        window_.ShowAndFocus();
+        const auto& asset = itemOpt->assets.front();
+        const auto fmtOpt = modules::image::ImageFormatFromString(asset.format);
+        if (!fmtOpt.has_value()) {
+            return clipboard::PasteOutcome::WriteFailed;
+        }
+
+        std::vector<std::uint8_t> rawImageBytes;
+        try {
+            rawImageBytes = storage_.ReadAssetBytes(asset.relpath);
+        } catch (const core::CacheFileMissingException&) {
+            core::Logger::Instance().Log(
+                core::LogLevel::Warn,
+                {"storage", core::ErrorCodeToString(core::ErrorCode::CacheFileMissing), -1, 1});
+            if (thumbnailCache_) {
+                thumbnailCache_->Invalidate(clipId);
+            }
+            if (mainWindow_) {
+                mainWindow_->ShowStatusBanner("原图片缓存已失效，可删除该条记录");
+                mainWindow_->MarkDirty();
+            }
+            return clipboard::PasteOutcome::WriteFailed;
+        }
+
+        if (autoPaste) {
+            window_.Hide();
+        }
+        const clipboard::PasteOutcome outcome =
+            monitor_->WriteImageAndOptionallyPaste(rawImageBytes, *fmtOpt, targetWindow, autoPaste);
+        if (outcome == clipboard::PasteOutcome::WriteFailed && autoPaste) {
+            window_.ShowAndFocus();
+        }
+        return outcome;
     }
 
-    return outcome;
+    return clipboard::PasteOutcome::WriteFailed;
 }
 
 }  // namespace quickclip::app

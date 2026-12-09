@@ -16,11 +16,13 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
 #include "clipboard/clipboard_pipeline.h"
 #include "clipboard/privacy_policy.h"
+#include "modules/image/image_codec.h"
 
 namespace quickclip::clipboard {
 
@@ -64,9 +66,12 @@ public:
      *
      * @param instance 当前应用 HINSTANCE
      * @param maxTextBytes 单条文本最大允许字节数（用于锁内粗略长度保护）
+     * @param maxImageBytes 单张图片最大允许载荷字节数
      * @return true 初始化成功；false 注册失败
      */
-    bool Start(HINSTANCE instance, std::uint64_t maxTextBytes);
+    bool Start(HINSTANCE instance,
+               std::uint64_t maxTextBytes,
+               std::uint64_t maxImageBytes = core::kDefaultMaxImageBytes);
 
     /**
      * @brief 停止监听并取消所有在途重试定时器，然后销毁隐藏消息窗口
@@ -74,11 +79,12 @@ public:
     void Stop();
 
     /**
-     * @brief 更新单条文本字节上限（用于锁内快速越界防护）
+     * @brief 更新单条文本与图片字节上限（用于锁内快速越界防护）
      *
      * @param maxTextBytes 单条文本最大 UTF-8 字节数
+     * @param maxImageBytes 单张图片最大载荷字节数
      */
-    void SetMaxTextBytes(std::uint64_t maxTextBytes) noexcept;
+    void SetLimits(std::uint64_t maxTextBytes, std::uint64_t maxImageBytes) noexcept;
 
     /**
      * @brief 将 UTF-8 纯文本写回系统剪贴板，并按需在安全前提下向目标窗口发送 Ctrl+V
@@ -91,6 +97,21 @@ public:
     PasteOutcome WriteTextAndOptionallyPaste(std::string_view utf8Text,
                                              HWND targetWindow,
                                              bool autoPaste);
+
+    /**
+     * @brief 将受管原图载荷无损写回系统剪贴板，并按需在安全前提下向目标窗口发送 Ctrl+V
+     * @details 原生 PNG 写回时同时保留原 PNG 字节流并生成兼容 CF_DIB；若兼容转换失败则不伪造成功。
+     *
+     * @param rawBytes 原始 PNG 或 DIBV5 / DIB 字节流
+     * @param format 原始图片载荷格式
+     * @param targetWindow 唤出前记录的前台目标窗口句柄（可为 nullptr）
+     * @param autoPaste true 尝试自动粘贴；false 仅复制写回
+     * @return PasteOutcome 写回与粘贴结果
+     */
+    PasteOutcome WriteImageAndOptionallyPaste(std::span<const std::uint8_t> rawBytes,
+                                              modules::image::ImagePayloadFormat format,
+                                              HWND targetWindow,
+                                              bool autoPaste);
 
     /**
      * @brief 判断指定窗口所属进程是否具有比当前进程更高的完整性级别（UIPI 检测）
@@ -171,6 +192,11 @@ private:
      */
     static bool SendCtrlVInput() noexcept;
 
+    /**
+     * @brief 根据目标窗口状态与 UIPI 权限决定是否发送 Ctrl+V 自动粘贴
+     */
+    static PasteOutcome DispatchAutoPaste(HWND targetWindow) noexcept;
+
     /** 后台捕获管线引用 */
     ClipboardPipeline& pipeline_;
     /** 隐私策略引用 */
@@ -186,12 +212,15 @@ private:
     bool listenerRegistered_ = false;
     /** 单条文本字节上限 */
     std::uint64_t maxTextBytes_ = core::kDefaultMaxTextBytes;
+    /** 单张图片载荷字节上限 */
+    std::uint64_t maxImageBytes_ = core::kDefaultMaxImageBytes;
 
-    /** 注册后的系统隐私格式与自写标记格式 ID */
+    /** 注册后的系统隐私格式、图片格式与自写标记格式 ID */
     UINT fmtExcludeMonitor_ = 0;
     UINT fmtIncludeHistory_ = 0;
     UINT fmtCloudUpload_ = 0;
     UINT fmtPng_ = 0;
+    UINT fmtMimePng_ = 0;
     UINT fmtSelfMarker_ = 0;
 
     /** 最近一次已处理完成的系统剪贴板序列号 */

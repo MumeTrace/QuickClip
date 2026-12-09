@@ -261,6 +261,9 @@ void Dx11Window::Hide() noexcept {
     if (hwnd_ == nullptr) {
         return;
     }
+    if (callbacks_.onBeforeHide) {
+        callbacks_.onBeforeHide();
+    }
     ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
     imeComposing_ = false;
@@ -280,6 +283,10 @@ bool Dx11Window::IsVisible() const noexcept {
 
 HWND Dx11Window::Handle() const noexcept {
     return hwnd_;
+}
+
+ID3D11Device* Dx11Window::Device() const noexcept {
+    return d3dDevice_;
 }
 
 HWND Dx11Window::PreviousForegroundWindow() const noexcept {

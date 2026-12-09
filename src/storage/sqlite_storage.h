@@ -17,8 +17,10 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "core/models.h"
@@ -128,6 +130,57 @@ public:
                             std::uint64_t maxTextBytes = core::kDefaultMaxTextBytes);
 
     /**
+     * @brief 插入或去重合并一条图片记录（原子落盘原图后再提交数据库，并联动回收淘汰缓存）
+     *
+     * @param rawBytes 原始图片编码或位图字节流（逐字节保存，不做压缩）
+     * @param format 格式标识（"png" / "dibv5" / "dib"）
+     * @param displayName 界面展示标题（如 "图片 · 1920×1080 PNG"）
+     * @param timestampMs UTC 毫秒时间戳
+     * @param maxHistoryCount 条数上限
+     * @param maxCacheBytes 总字节上限
+     * @param maxImageBytes 单张图片最大字节上限
+     * @return UpsertResult 入库结果与淘汰计数
+     */
+    UpsertResult UpsertImage(std::span<const std::uint8_t> rawBytes,
+                             std::string_view format,
+                             std::string_view displayName,
+                             std::int64_t timestampMs,
+                             std::uint32_t maxHistoryCount,
+                             std::uint64_t maxCacheBytes,
+                             std::uint64_t maxImageBytes = core::kDefaultMaxImageBytes);
+
+    /**
+     * @brief 读取受管缓存中的资源原始字节
+     *
+     * @param relpath 数据库 asset.relpath 中记录的受管相对路径
+     * @return std::vector<std::uint8_t> 原始字节内容
+     * @throws core::CacheFileMissingException 路径非法或缓存文件已缺失时抛出
+     */
+    std::vector<std::uint8_t> ReadAssetBytes(std::string_view relpath) const;
+
+    /**
+     * @brief 检查受管缓存相对路径对应的文件当前是否存在
+     *
+     * @param relpath 数据库 asset.relpath
+     * @return true 受管缓存文件存在且可读
+     */
+    bool AssetExists(std::string_view relpath) const noexcept;
+
+    /**
+     * @brief 扫描受管缓存目录并清理数据库中无引用的孤儿缓存文件与残留临时文件
+     *
+     * @return std::uint64_t 实际清理的孤儿文件数量
+     */
+    std::uint64_t ReconcileCache();
+
+    /**
+     * @brief 获取当前受管缓存根目录路径
+     *
+     * @return std::filesystem::path 受管缓存根路径
+     */
+    std::filesystem::path CacheRoot() const;
+
+    /**
      * @brief 按置顶优先、最近时间降序、ID 降序分页查询列表摘要
      *
      * @param searchQuery 可选搜索关键字（为空时返回全部；子串匹配）
@@ -224,16 +277,59 @@ private:
     void ExecSqlLocked(const char* sql);
 
     /**
-     * @brief 内部辅助：在已开启事务内淘汰超出限额的最旧非置顶记录
+     * @brief 内部辅助：在已开启事务内淘汰超出限额的最旧非置顶记录，并收集待回收的资源路径
      *
      * @param maxCount 条数上限
      * @param maxBytes 字节上限
      * @param outEvictedCount 输出淘汰条数
+     * @param outRemovedRelpaths 输出被删记录关联的受管资源相对路径
      * @return true 淘汰后满足限额；false 置顶项本身超限导致无法满足
      */
     bool EvictWithinTransactionLocked(std::uint32_t maxCount,
                                       std::uint64_t maxBytes,
-                                      std::uint64_t& outEvictedCount);
+                                      std::uint64_t& outEvictedCount,
+                                      std::vector<std::string>& outRemovedRelpaths);
+
+    /**
+     * @brief 内部辅助：将受管相对路径安全解析为缓存根目录内的完整路径
+     *
+     * @param relpath 数据库中的相对路径
+     * @return std::optional<std::filesystem::path> 合法且位于缓存根内时返回完整路径，否则返回空
+     */
+    std::optional<std::filesystem::path> ResolveManagedPathLocked(std::string_view relpath) const noexcept;
+
+    /**
+     * @brief 内部辅助：删除受管缓存目录内的一批资源文件（或内存降级映射项）
+     *
+     * @param relpaths 待回收的相对路径列表
+     */
+    void DeleteManagedFilesLocked(const std::vector<std::string>& relpaths) noexcept;
+
+    /**
+     * @brief 内部辅助：生成唯一的图片缓存相对路径并将原图字节通过临时文件同卷改名落盘
+     *
+     * @param rawBytes 原始字节
+     * @param format 格式后缀标识
+     * @return std::string 生成的相对路径（如 images/xxxx.png）
+     */
+    std::string WriteImageAtomicallyLocked(std::span<const std::uint8_t> rawBytes, std::string_view format);
+
+    /**
+     * @brief 内部辅助：比对现有受管资源载荷是否与给定原始字节逐字节一致
+     *
+     * @param relpath 已有资源的相对路径
+     * @param expectedBytes 待比对的原始字节
+     * @return true 完全一致
+     */
+    bool CompareAssetBytesLocked(std::string_view relpath, std::span<const std::uint8_t> expectedBytes) const noexcept;
+
+    /**
+     * @brief 内部辅助：查询指定记录关联的所有 asset 行
+     *
+     * @param clipId 记录主键 ID
+     * @return std::vector<core::ClipAsset> 资源列表
+     */
+    std::vector<core::ClipAsset> LoadAssetsLocked(std::int64_t clipId);
 
     /**
      * @brief 内部辅助：统计当前总条数、置顶条数、总字节数与置顶字节数
@@ -254,6 +350,10 @@ private:
     sqlite3* db_ = nullptr;
     /** 是否处于极端异常后的内存临时降级模式 */
     bool memoryFallbackMode_ = false;
+    /** 受管缓存根目录（%AppData%\QuickClip\cache） */
+    std::filesystem::path cacheRoot_;
+    /** 内存临时降级模式下的资源载荷表（key 为 relpath） */
+    std::unordered_map<std::string, std::vector<std::uint8_t>> memoryAssetBlobs_;
 };
 
 }  // namespace quickclip::storage

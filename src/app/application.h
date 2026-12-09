@@ -23,6 +23,7 @@
 #include "hotkey/hotkey_manager.h"
 #include "storage/sqlite_storage.h"
 #include "ui/dx11_window.h"
+#include "ui/image_thumbnail_cache.h"
 #include "ui/main_window.h"
 #include "ui/settings_window.h"
 
@@ -155,6 +156,8 @@ private:
     TrayIcon trayIcon_;
     /** 主界面视图控制器 */
     std::unique_ptr<ui::MainWindow> mainWindow_;
+    /** 按需图片缩略图与 DX11 纹理缓存 */
+    std::unique_ptr<ui::ImageThumbnailCache> thumbnailCache_;
     /** 设置中心视图控制器 */
     std::unique_ptr<ui::SettingsWindow> settingsWindow_;
     /** 当前窗口是否处于设置中心视图（false 表示剪贴板历史视图） */

@@ -38,3 +38,11 @@ add_executable(test_clipboard_logic
 target_include_directories(test_clipboard_logic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(test_clipboard_logic PRIVATE quickclip_core)
 add_test(NAME quickclip.clipboard COMMAND test_clipboard_logic)
+
+# 5. 图片编解码、无损缓存、去重、孤儿对账与前两阶段回归单元测试
+add_executable(test_image
+    modules/image/test_image.cpp
+)
+target_include_directories(test_image PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_image PRIVATE quickclip_core)
+add_test(NAME quickclip.modules.image COMMAND test_image)

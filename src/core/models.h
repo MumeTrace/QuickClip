@@ -35,8 +35,11 @@ inline constexpr std::uint64_t kDefaultMaxImageBytes = 32ULL * 1024ULL * 1024ULL
 /** 初始默认文件组总字节上限：64 MiB */
 inline constexpr std::uint64_t kDefaultMaxFileGroupBytes = 64ULL * 1024ULL * 1024ULL;
 
-/** 后台捕获队列默认最大在途字节上限：8 MiB */
-inline constexpr std::uint64_t kDefaultMaxQueueBytes = 8ULL * 1024ULL * 1024ULL;
+/** 默认单张图片最大允许像素数：3200 万像素 */
+inline constexpr std::uint64_t kDefaultMaxImagePixels = 32'000'000ULL;
+
+/** 后台捕获队列默认最大在途字节上限：48 MiB（兼顾单张 32 MiB 无损原图快照） */
+inline constexpr std::uint64_t kDefaultMaxQueueBytes = 48ULL * 1024ULL * 1024ULL;
 
 /**
  * @brief 剪贴板记录内容分类，对应数据库 clip.kind 字段
@@ -153,6 +156,24 @@ inline const char* SkipReasonToString(SkipReason reason) noexcept {
 }
 
 /**
+ * @brief 图片或文件关联的受管缓存资源条目，对应数据库 asset 表
+ */
+struct ClipAsset {
+    /** 关联的主记录 ID */
+    std::int64_t clipId = 0;
+    /** 组内序号（从 0 开始，保留多选顺序） */
+    std::uint32_t ordinal = 0;
+    /** 受管缓存根目录内的相对路径（如 images/xxxx.png） */
+    std::string relpath;
+    /** 界面展示名（不可直接作为文件系统路径） */
+    std::string displayName;
+    /** 载荷格式标识（如 "png" / "dibv5" / "dib"） */
+    std::string format;
+    /** 载荷字节大小 */
+    std::uint64_t bytes = 0;
+};
+
+/**
  * @brief 完整的剪贴板记录领域实体
  */
 struct ClipItem {
@@ -162,7 +183,7 @@ struct ClipItem {
     ClipKind kind = ClipKind::Text;
     /** 完整载荷的 32 字节 SHA-256 摘要 */
     Digest256 digest{};
-    /** 载荷字节数（文本为 UTF-8 字节数） */
+    /** 载荷字节数（文本为 UTF-8 字节数，图片为原编码/位图字节数） */
     std::uint64_t bytes = 0;
     /** 最近一次复制或命中的 UTC 毫秒时间戳 */
     std::int64_t lastMs = 0;
@@ -170,6 +191,8 @@ struct ClipItem {
     bool pinned = false;
     /** 纯文本 UTF-8 正文（仅 kind == ClipKind::Text 时有效） */
     std::string body;
+    /** 图片或文件关联的受管资源列表（kind != Text 时使用） */
+    std::vector<ClipAsset> assets;
     /** 本次捕获对应的系统剪贴板序列号（仅运行时追踪，不入库） */
     std::uint32_t captureSequence = 0;
 };
@@ -188,8 +211,14 @@ struct ClipSummary {
     std::int64_t lastMs = 0;
     /** 是否置顶 */
     bool pinned = false;
-    /** 截断且双向控制符可视化后的列表摘要文本 */
+    /** 截断且双向控制符可视化后的列表摘要文本（图片/文件为展示名） */
     std::string previewText;
+    /** 首个关联资源的相对缓存路径（图片用于按需加载缩略图） */
+    std::string primaryAssetRelpath;
+    /** 首个关联资源的格式标识（如 "png" / "dibv5" / "dib"） */
+    std::string primaryAssetFormat;
+    /** 关联缓存文件是否已缺失失效 */
+    bool assetMissing = false;
 };
 
 /**
@@ -216,6 +245,10 @@ struct AppConfig {
     std::uint64_t maxCacheBytes = kDefaultMaxCacheBytes;
     /** 单条文本最大允许 UTF-8 字节数 */
     std::uint64_t maxTextBytes = kDefaultMaxTextBytes;
+    /** 单张图片最大允许载荷字节数 */
+    std::uint64_t maxImageBytes = kDefaultMaxImageBytes;
+    /** 单张图片最大允许解码像素总数 */
+    std::uint64_t maxImagePixels = kDefaultMaxImagePixels;
     /** 是否暂停剪贴板监听记录 */
     bool paused = false;
     /** 是否开启严格模式（来源进程不明时跳过捕获） */

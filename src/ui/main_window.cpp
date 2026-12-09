@@ -71,6 +71,10 @@ const char* KindBadgeLabel(core::ClipKind kind) noexcept {
 MainWindow::MainWindow(storage::SqliteStorage& storage, MainWindowActions actions)
     : storage_(storage), actions_(std::move(actions)) {}
 
+void MainWindow::SetThumbnailCache(ImageThumbnailCache* thumbnailCache) noexcept {
+    thumbnailCache_ = thumbnailCache;
+}
+
 void MainWindow::MarkDirty() noexcept {
     dirty_ = true;
 }
@@ -322,22 +326,77 @@ void MainWindow::DrawHistoryCard(std::size_t index, const core::ClipSummary& ite
     ImGui::PopStyleColor(5);
     ImGui::PopStyleVar(3);
 
-    // 正文摘要区：使用 TextUnformatted 按原始文本绘制，单击写回并粘贴
+    // 正文或图片缩略图预览区：单击写回并粘贴
     ImGui::Spacing();
     const ImVec2 bodyStart = ImGui::GetCursorScreenPos();
     const ImVec2 bodyAvail = ImGui::GetContentRegionAvail();
+    const bool bodyVisible = ImGui::IsRectVisible(bodyStart, ImVec2(bodyStart.x + bodyAvail.x, bodyStart.y + bodyAvail.y));
+
     if (ImGui::InvisibleButton("##commit_body", ImVec2(std::max(10.0f, bodyAvail.x), std::max(24.0f, bodyAvail.y)))) {
         if (!actionButtonClicked) {
             selectedClipId_ = item.id;
             CommitSelection(item.id, true);
         }
     }
+
     ImGui::SetCursorScreenPos(bodyStart);
-    ImGui::PushStyleColor(ImGuiCol_Text, kTextPrimary);
-    ImGui::PushTextWrapPos(bodyStart.x + bodyAvail.x);
-    ImGui::TextUnformatted(item.previewText.c_str());
-    ImGui::PopTextWrapPos();
-    ImGui::PopStyleColor();
+    if (item.kind == core::ClipKind::Image) {
+        constexpr float kThumbBoxW = 72.0f;
+        constexpr float kThumbBoxH = 38.0f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 thumbMax(bodyStart.x + kThumbBoxW, bodyStart.y + kThumbBoxH);
+
+        ThumbnailView thumbView;
+        if (item.assetMissing) {
+            thumbView.state = ThumbnailState::Missing;
+        } else if (bodyVisible && thumbnailCache_ != nullptr) {
+            // 仅对当前可视行请求按需缩略图解码
+            thumbView = thumbnailCache_->GetOrRequest(item.id, item.primaryAssetRelpath, item.primaryAssetFormat);
+        }
+
+        if (thumbView.state == ThumbnailState::Ready && thumbView.srv != nullptr && thumbView.width > 0 && thumbView.height > 0) {
+            // 在预览框内等比居中绘制缩略图，不拉伸变形
+            dl->AddRectFilled(bodyStart, thumbMax, IM_COL32(242, 246, 250, 255), 4.0f);
+            const float scaleX = kThumbBoxW / static_cast<float>(thumbView.width);
+            const float scaleY = kThumbBoxH / static_cast<float>(thumbView.height);
+            const float scale = std::min(scaleX, scaleY);
+            const float drawW = static_cast<float>(thumbView.width) * scale;
+            const float drawH = static_cast<float>(thumbView.height) * scale;
+            const ImVec2 imgMin(bodyStart.x + (kThumbBoxW - drawW) * 0.5f, bodyStart.y + (kThumbBoxH - drawH) * 0.5f);
+            const ImVec2 imgMax(imgMin.x + drawW, imgMin.y + drawH);
+            dl->AddImage(reinterpret_cast<ImTextureID>(thumbView.srv), imgMin, imgMax);
+            dl->AddRect(bodyStart, thumbMax, IM_COL32(220, 228, 235, 255), 4.0f);
+        } else if (thumbView.state == ThumbnailState::Missing) {
+            dl->AddRectFilled(bodyStart, thumbMax, IM_COL32(253, 236, 236, 255), 4.0f);
+            dl->AddRect(bodyStart, thumbMax, IM_COL32(226, 174, 174, 255), 4.0f);
+            ImGui::SetCursorScreenPos(ImVec2(bodyStart.x + 12.0f, bodyStart.y + 10.0f));
+            ImGui::TextColored(kDangerRed, "已失效");
+        } else {
+            dl->AddRectFilled(bodyStart, thumbMax, IM_COL32(240, 244, 248, 255), 4.0f);
+            dl->AddRect(bodyStart, thumbMax, IM_COL32(220, 228, 235, 255), 4.0f);
+            ImGui::SetCursorScreenPos(ImVec2(bodyStart.x + 12.0f, bodyStart.y + 10.0f));
+            ImGui::TextColored(kTextMuted, "加载中");
+        }
+
+        // 右侧展示图片标题与缓存状态
+        const float textX = bodyStart.x + kThumbBoxW + 8.0f;
+        ImGui::SetCursorScreenPos(ImVec2(textX, bodyStart.y + 2.0f));
+        ImGui::PushTextWrapPos(bodyStart.x + bodyAvail.x);
+        if (thumbView.state == ThumbnailState::Missing) {
+            ImGui::TextColored(kDangerRed, "原图缓存已失效（可删除）");
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Text, kTextPrimary);
+            ImGui::TextUnformatted(item.previewText.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopTextWrapPos();
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Text, kTextPrimary);
+        ImGui::PushTextWrapPos(bodyStart.x + bodyAvail.x);
+        ImGui::TextUnformatted(item.previewText.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+    }
 
     ImGui::EndChild();
     ImGui::PopStyleVar(2);
@@ -393,6 +452,9 @@ void MainWindow::DeleteItemAt(std::size_t index) {
     }
 
     if (storage_.DeleteById(targetId)) {
+        if (thumbnailCache_ != nullptr) {
+            thumbnailCache_->Invalidate(targetId);
+        }
         if (selectedClipId_ == targetId) {
             selectedClipId_ = nextSelectedId;
         }
@@ -553,13 +615,13 @@ void MainWindow::Render(bool imeComposing) {
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 28.0f);
         ImGui::PushStyleColor(ImGuiCol_Text, kTextMuted);
         if (activeTab_ == ClipCategoryTab::Image) {
-            ImGui::TextWrapped("图片与截图无损捕获将在第三阶段接入，当前第二阶段聚焦纯文本历史。");
+            ImGui::TextWrapped("暂无图片历史记录。\n截图或复制图片即可自动无损收录，单击卡片写回原图。");
         } else if (activeTab_ == ClipCategoryTab::File) {
-            ImGui::TextWrapped("文件与压缩包复制捕获将在第四阶段接入，当前第二阶段聚焦纯文本历史。");
+            ImGui::TextWrapped("文件与压缩包复制捕获将在后续阶段接入。");
         } else if (searchBuffer_[0] != '\0') {
-            ImGui::TextWrapped("没有匹配的文本历史记录。");
+            ImGui::TextWrapped("没有匹配的历史记录。");
         } else {
-            ImGui::TextWrapped("暂无剪贴板历史记录。\n复制任意纯文本即可自动收录，按 Enter 或单击即可写回粘贴。");
+            ImGui::TextWrapped("暂无剪贴板历史记录。\n复制文本、图片或截图即可自动收录，按 Enter 或单击即可写回粘贴。");
         }
         ImGui::PopStyleColor();
     } else {

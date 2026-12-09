@@ -20,10 +20,12 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <variant>
 #include <vector>
 
 #include "clipboard/privacy_policy.h"
 #include "core/models.h"
+#include "modules/image/image_codec.h"
 #include "storage/sqlite_storage.h"
 
 namespace quickclip::clipboard {
@@ -48,6 +50,22 @@ struct TextCaptureTask {
     RawTextEncoding encoding = RawTextEncoding::Utf16;
     /** ANSI 格式使用的代码页（Utf16 时忽略） */
     std::uint32_t codePage = 0;
+    /** 捕获该快照时的系统剪贴板序列号 */
+    std::uint32_t sequenceNumber = 0;
+    /** 捕获该快照时的隐私策略代次 */
+    std::uint64_t policyEpoch = 0;
+    /** 捕获时间（UTC 毫秒） */
+    std::int64_t capturedMs = 0;
+};
+
+/**
+ * @brief 关闭剪贴板锁后投递到后台工作线程的独立图片快照
+ */
+struct ImageCaptureTask {
+    /** 原始 PNG 或 DIBV5 / DIB 字节拷贝（不持有任何 Win32 HGLOBAL 句柄） */
+    std::vector<std::uint8_t> rawBytes;
+    /** 原始图片载荷格式 */
+    modules::image::ImagePayloadFormat format = modules::image::ImagePayloadFormat::Dib;
     /** 捕获该快照时的系统剪贴板序列号 */
     std::uint32_t sequenceNumber = 0;
     /** 捕获该快照时的隐私策略代次 */
@@ -186,6 +204,14 @@ public:
     bool Enqueue(TextCaptureTask task);
 
     /**
+     * @brief 投递一个关闭剪贴板后采集的独立图片快照
+     *
+     * @param task 独立图片快照任务
+     * @return true 已接收进队列；false 因超队列限流被丢弃
+     */
+    bool EnqueueImage(ImageCaptureTask task);
+
+    /**
      * @brief 阻塞等待当前队列内已入队任务全部处理完毕（用于单元测试同步断言）
      */
     void WaitUntilIdle();
@@ -198,17 +224,38 @@ public:
     PipelineMetrics GetMetrics() const;
 
 private:
+    /** 队列统一任务类型（支持文本与图片快照） */
+    using QueuedTask = std::variant<TextCaptureTask, ImageCaptureTask>;
+
+    /**
+     * @brief 内部辅助：获取任务原始字节长度与序列号
+     */
+    static std::uint64_t TaskByteSize(const QueuedTask& task) noexcept;
+    static std::uint32_t TaskSequence(const QueuedTask& task) noexcept;
+
+    /**
+     * @brief 内部辅助：按字节限流将任务压入队列
+     */
+    bool EnqueueVariant(QueuedTask task);
+
     /**
      * @brief 后台工作线程主循环
      */
     void WorkerLoop();
 
     /**
-     * @brief 执行单个快照任务的代次校验、编码解码与存储提交
+     * @brief 执行单个文本快照任务的代次校验、编码解码与存储提交
      *
      * @param task 独立文本快照任务
      */
-    void ProcessTask(const TextCaptureTask& task);
+    void ProcessTextTask(const TextCaptureTask& task);
+
+    /**
+     * @brief 执行单个图片快照任务的头校验、完整性验证与原图落盘提交
+     *
+     * @param task 独立图片快照任务
+     */
+    void ProcessImageTask(const ImageCaptureTask& task);
 
     /** 存储层引用 */
     storage::SqliteStorage& storage_;
@@ -225,6 +272,10 @@ private:
     std::uint64_t maxCacheBytes_ = core::kDefaultMaxCacheBytes;
     /** 运行时单条文本上限 */
     std::uint64_t maxTextBytes_ = core::kDefaultMaxTextBytes;
+    /** 运行时单张图片字节上限 */
+    std::uint64_t maxImageBytes_ = core::kDefaultMaxImageBytes;
+    /** 运行时单张图片像素上限 */
+    std::uint64_t maxImagePixels_ = core::kDefaultMaxImagePixels;
     /** 历史变更回调 */
     HistoryChangedCallback onHistoryChanged_;
     /** 最新序列号提供器 */
@@ -237,7 +288,7 @@ private:
     /** 空闲等待条件变量 */
     std::condition_variable idleCv_;
     /** 待处理独立快照队列 */
-    std::deque<TextCaptureTask> queue_;
+    std::deque<QueuedTask> queue_;
     /** 队列中当前累计字节数 */
     std::uint64_t queuedBytes_ = 0;
     /** 工作线程是否正在执行单个任务 */

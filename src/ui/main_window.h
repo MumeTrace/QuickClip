@@ -23,6 +23,7 @@
 #include "clipboard/win32_clipboard_monitor.h"
 #include "core/models.h"
 #include "storage/sqlite_storage.h"
+#include "ui/image_thumbnail_cache.h"
 
 namespace quickclip::ui {
 
@@ -73,6 +74,13 @@ public:
      * @param actions 界面交互动作回调
      */
     MainWindow(storage::SqliteStorage& storage, MainWindowActions actions);
+
+    /**
+     * @brief 绑定按需图片缩略图纹理缓存（可选，不绑定时仅展示文字描述）
+     *
+     * @param thumbnailCache 缩略图缓存指针
+     */
+    void SetThumbnailCache(ImageThumbnailCache* thumbnailCache) noexcept;
 
     /**
      * @brief 标记需要从存储层重新刷新当前分页摘要与用量统计
@@ -172,6 +180,8 @@ private:
     storage::SqliteStorage& storage_;
     /** 界面动作回调 */
     MainWindowActions actions_;
+    /** 可选的图片缩略图纹理缓存（非拥有指针） */
+    ImageThumbnailCache* thumbnailCache_ = nullptr;
 
     /** 当前激活的分类筛选标签 */
     ClipCategoryTab activeTab_ = ClipCategoryTab::All;

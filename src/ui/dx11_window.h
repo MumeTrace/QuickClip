@@ -26,6 +26,8 @@ struct WindowCallbacks {
     std::function<bool(UINT msg, WPARAM wParam, LPARAM lParam)> onCustomMessage;
     /** 窗口即将显示时回调（用于刷新历史列表与重置搜索焦点） */
     std::function<void()> onBeforeShow;
+    /** 窗口即将隐藏时回调（用于停止后台缩略图排队任务） */
+    std::function<void()> onBeforeHide;
     /** 查询当前是否存在模态确认框（用于阻止失焦误隐藏） */
     std::function<bool()> hasActiveModal;
 };
@@ -105,6 +107,13 @@ public:
      * @return HWND 主窗口句柄
      */
     HWND Handle() const noexcept;
+
+    /**
+     * @brief 获取当前 DirectX 11 设备指针（仅限渲染线程调用）
+     *
+     * @return ID3D11Device* D3D11 设备指针
+     */
+    ID3D11Device* Device() const noexcept;
 
     /**
      * @brief 获取本次唤出前记录的前台目标窗口句柄
