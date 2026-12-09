@@ -13,6 +13,9 @@
 #include <string>
 #include <vector>
 
+#include <windows.h>
+
+#include "app/startup_manager.h"
 #include "core/config.h"
 #include "core/models.h"
 #include "modules/image/image_codec.h"
@@ -84,6 +87,7 @@ QC_TEST(ThemePaletteAndAppearanceConfigRoundTrip) {
 
     AppConfig saved;
     saved.dataDir = dir;
+    saved.launchAtStartup = true;
     saved.themeMode = ThemeMode::Dark;
     saved.windowPositionMode = WindowPositionMode::ScreenCenter;
     saved.windowOpacity = 0.85f;
@@ -95,6 +99,7 @@ QC_TEST(ThemePaletteAndAppearanceConfigRoundTrip) {
     QC_ASSERT_TRUE(ConfigManager::Save(cfgPath, saved));
     const AppConfig loaded = ConfigManager::Load(cfgPath, dir);
 
+    QC_ASSERT_TRUE(loaded.launchAtStartup);
     QC_ASSERT_EQ(ThemeMode::Dark, loaded.themeMode);
     QC_ASSERT_EQ(WindowPositionMode::ScreenCenter, loaded.windowPositionMode);
     QC_ASSERT_TRUE(std::fabs(loaded.windowOpacity - 0.85f) < 0.01f);
@@ -456,6 +461,47 @@ QC_TEST(M3TransitionAnimatorAndFrostedBlurGeneration) {
     const std::size_t centerOff = (16U * 64U + 32U) * 4U;
     QC_ASSERT_TRUE(blurred.rgba[centerOff + 0] > 70U && blurred.rgba[centerOff + 0] < 190U);
     QC_ASSERT_EQ(255U, static_cast<unsigned>(blurred.rgba[centerOff + 3]));
+}
+
+/**
+ * @brief 验证开机自启命令行构造、--autostart 参数识别及隔离注册表项写入与删除往返
+ */
+QC_TEST(StartupManagerCommandParsingAndIsolatedRegistryRoundTrip) {
+    using quickclip::app::StartupManager;
+
+    const std::wstring cmdWithSpaces =
+        StartupManager::BuildStartupCommand(std::filesystem::path(L"C:\\Program Files\\QuickClip\\QuickClip.exe"));
+    QC_ASSERT_TRUE(cmdWithSpaces == L"\"C:\\Program Files\\QuickClip\\QuickClip.exe\" --autostart");
+    QC_ASSERT_TRUE(StartupManager::BuildStartupCommand(std::filesystem::path()).empty());
+
+    QC_ASSERT_TRUE(StartupManager::HasAutostartFlag(L"--autostart"));
+    QC_ASSERT_TRUE(StartupManager::HasAutostartFlag(L"  --AUTOSTART  "));
+    QC_ASSERT_TRUE(StartupManager::HasAutostartFlag(L"\"C:\\Quick Clip\\QuickClip.exe\" --autostart"));
+    QC_ASSERT_FALSE(StartupManager::HasAutostartFlag(L""));
+    QC_ASSERT_FALSE(StartupManager::HasAutostartFlag(L"--auto"));
+    QC_ASSERT_FALSE(StartupManager::HasAutostartFlag(L"--autostart-extra"));
+
+    // 使用隔离的临时 HKCU 子键验证真实注册表读写，不污染系统 Run 启动项
+    const std::wstring testSubKey =
+        L"Software\\QuickClip\\UnitTestRun_" + std::to_wstring(static_cast<unsigned long>(GetCurrentProcessId()));
+    const std::wstring testVal = L"QuickClipTest";
+    std::string err;
+
+    QC_ASSERT_FALSE(StartupManager::IsEnabled(testVal, testSubKey));
+    QC_ASSERT_TRUE(StartupManager::SetEnabled(
+        true, err, std::filesystem::path(L"C:\\Program Files\\QuickClip\\QuickClip.exe"), testVal, testSubKey));
+    QC_ASSERT_TRUE(err.empty());
+    QC_ASSERT_TRUE(StartupManager::IsEnabled(testVal, testSubKey));
+
+    QC_ASSERT_TRUE(StartupManager::SetEnabled(false, err, {}, testVal, testSubKey));
+    QC_ASSERT_TRUE(err.empty());
+    QC_ASSERT_FALSE(StartupManager::IsEnabled(testVal, testSubKey));
+
+    // 重复关闭应保持幂等成功
+    QC_ASSERT_TRUE(StartupManager::SetEnabled(false, err, {}, testVal, testSubKey));
+    QC_ASSERT_TRUE(err.empty());
+
+    RegDeleteKeyW(HKEY_CURRENT_USER, testSubKey.c_str());
 }
 
 }  // namespace

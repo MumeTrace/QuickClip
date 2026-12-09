@@ -43,6 +43,8 @@ struct SettingsActions {
     std::function<void(const std::vector<std::string>& apps)> onSetExcludedApps;
     /** 切换首选快捷键（如 "Win+V" / "Ctrl+Alt+V"），返回最新状态提示 */
     std::function<std::string(std::string_view primaryHotkey)> onChangePrimaryHotkey;
+    /** 开关当前用户开机自动启动（写入/删除 HKCU Run，返回是否成功及失败原因） */
+    std::function<bool(bool enabled, std::string& outError)> onSetLaunchAtStartup;
     /** 应用窗口外观配置（主题、弹出定位、透明度、阴影圆角、无边框） */
     std::function<void(const WindowAppearanceOptions& options)> onChangeAppearance;
     /** 应用目标窗口壁纸与裁剪参数（返回是否成功与失败原因） */
@@ -195,6 +197,7 @@ private:
 
     bool paused_ = false;
     bool strictMode_ = false;
+    bool launchAtStartup_ = false;
     int primaryHotkeyIndex_ = 0;
     std::array<char, 2048> excludedAppsBuffer_{};
     std::string dataDirDisplay_;

@@ -11,6 +11,7 @@
 #include <objbase.h>
 
 #include "app/application.h"
+#include "app/startup_manager.h"
 #include "core/exceptions.h"
 #include "core/logger.h"
 
@@ -25,8 +26,10 @@
  */
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLine, int nCmdShow) {
     (void)hPrevInstance;
-    (void)lpCmdLine;
     (void)nCmdShow;
+
+    const bool launchedFromAutostart =
+        (lpCmdLine != nullptr) && quickclip::app::StartupManager::HasAutostartFlag(lpCmdLine);
 
     // 启用每显示器高 DPI 感知，避免高分屏界面模糊
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -36,7 +39,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 
     try {
         quickclip::app::Application app;
-        exitCode = app.Run(hInstance);
+        exitCode = app.Run(hInstance, launchedFromAutostart);
     } catch (const quickclip::core::QuickClipException& ex) {
         quickclip::core::Logger::Instance().Log(
             quickclip::core::LogLevel::Error,

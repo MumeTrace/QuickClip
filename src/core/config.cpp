@@ -179,6 +179,8 @@ AppConfig ConfigManager::Load(const std::filesystem::path& configFile,
                 config.paused = (value == "1" || value == "true");
             } else if (key == "strict_mode") {
                 config.strictMode = (value == "1" || value == "true");
+            } else if (key == "launch_at_startup") {
+                config.launchAtStartup = (value == "1" || value == "true");
             } else if (key == "primary_hotkey" && !value.empty()) {
                 config.primaryHotkey = value;
             } else if (key == "fallback_hotkey" && !value.empty()) {
@@ -256,6 +258,7 @@ bool ConfigManager::Save(const std::filesystem::path& configFile, const AppConfi
         ofs << "max_text_bytes=" << config.maxTextBytes << "\n";
         ofs << "paused=" << (config.paused ? "1" : "0") << "\n";
         ofs << "strict_mode=" << (config.strictMode ? "1" : "0") << "\n";
+        ofs << "launch_at_startup=" << (config.launchAtStartup ? "1" : "0") << "\n";
         ofs << "primary_hotkey=" << config.primaryHotkey << "\n";
         ofs << "fallback_hotkey=" << config.fallbackHotkey << "\n";
         ofs << "excluded_apps=";

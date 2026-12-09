@@ -10,7 +10,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(QuickClip
-    VERSION 1.5.4
+    VERSION 1.5.5
     DESCRIPTION "Lightweight Windows Clipboard History Manager"
     LANGUAGES C CXX
 )
@@ -93,6 +93,7 @@ add_library(quickclip_platform STATIC
     src/clipboard/win32_clipboard_monitor.cpp
     src/hotkey/hotkey_manager.cpp
     src/app/single_instance.cpp
+    src/app/startup_manager.cpp
     src/app/tray_icon.cpp
 )
 

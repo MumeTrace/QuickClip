@@ -48,19 +48,21 @@ public:
      * @brief 启动并运行 QuickClip 主循环
      *
      * @param instance Win32 应用实例句柄
+     * @param launchedFromAutostart 是否由 Windows 开机自启参数（--autostart）静默拉起
      * @return int 进程退出码（0 表示正常退出）
      */
-    int Run(HINSTANCE instance);
+    int Run(HINSTANCE instance, bool launchedFromAutostart = false);
 
 private:
     void Shutdown() noexcept;
     void ShowClipboardView();
     void ShowSettingsView();
-    std::string RebindHotkeys(bool notifyBalloon);
+    std::string RebindHotkeys(bool notifyBalloon, bool quietReadyBalloon = false);
     bool ApplyStorageLimits(std::uint32_t maxCount, std::uint64_t maxBytes, std::uint64_t& outEvicted);
     void SetPaused(bool paused);
     void SetStrictMode(bool strictMode);
     void SetExcludedApps(const std::vector<std::string>& apps);
+    bool SetLaunchAtStartup(bool enabled, std::string& outError);
     void ApplyAppearanceOptions(const ui::WindowAppearanceOptions& options);
     bool ApplyWindowWallpaper(ui::WallpaperTarget target,
                               const std::filesystem::path& newSourcePath,

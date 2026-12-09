@@ -302,6 +302,8 @@ struct AppConfig {
     bool paused = false;
     /** 是否开启严格模式（来源进程不明时跳过捕获） */
     bool strictMode = false;
+    /** 是否开启随 Windows 登录自动启动 */
+    bool launchAtStartup = false;
     /** 用户排除的来源进程名列表（小写归一化存储，如 "keepass.exe"） */
     std::vector<std::string> excludedApps;
     /** 首选全局唤出热键 */

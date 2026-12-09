@@ -6,6 +6,7 @@
  */
 
 #include "app/application.h"
+#include "app/startup_manager.h"
 
 #include "core/config.h"
 #include "core/exceptions.h"
@@ -39,7 +40,7 @@ Application::~Application() {
     Shutdown();
 }
 
-int Application::Run(HINSTANCE instance) {
+int Application::Run(HINSTANCE instance, bool launchedFromAutostart) {
     // 1. 单实例检测：若同用户已有实例在运行，唤醒原窗口并直接退出
     try {
         singleInstance_ = std::make_unique<SingleInstanceGuard>();
@@ -54,6 +55,13 @@ int Application::Run(HINSTANCE instance) {
 
     configFilePath_ = dataDir / "config.ini";
     config_ = core::ConfigManager::Load(configFilePath_, dataDir);
+    // 以 Windows 注册表真实状态为准同步开机自启开关，若已启用则同步刷新当前可执行路径
+    const bool startupRegEnabled = StartupManager::IsEnabled();
+    config_.launchAtStartup = startupRegEnabled;
+    if (startupRegEnabled) {
+        std::string refreshErr;
+        StartupManager::SetEnabled(true, refreshErr);
+    }
     privacyPolicy_.UpdateFromConfig(config_);
 
     // 3. 打开 SQLite 数据库并执行缓存孤儿对账；异常时保留原文件并降级为内存临时模式
@@ -116,6 +124,9 @@ int Application::Run(HINSTANCE instance) {
         config_.fallbackHotkey = (config_.primaryHotkey == "Win+V") ? "Ctrl+Alt+V" : "Win+V";
         core::ConfigManager::Save(configFilePath_, config_);
         return RebindHotkeys(false);
+    };
+    settingsActions.onSetLaunchAtStartup = [this](bool enabled, std::string& outError) {
+        return SetLaunchAtStartup(enabled, outError);
     };
     settingsActions.onChangeAppearance = [this](const ui::WindowAppearanceOptions& options) {
         window_.PostUiAction([this, options]() { ApplyAppearanceOptions(options); });
@@ -276,7 +287,7 @@ int Application::Run(HINSTANCE instance) {
     trayCallbacks.isPaused = [this]() { return privacyPolicy_.IsPaused(); };
     trayIcon_.Create(window_.Handle(), std::move(trayCallbacks));
 
-    RebindHotkeys(true);
+    RebindHotkeys(true, launchedFromAutostart);
     monitor_->SetExternalClipboardChangeCallback([this]() {
         storage_.ReleaseActiveClipboardAssets();
     });
@@ -348,6 +359,7 @@ void Application::ShowClipboardView() {
 void Application::ShowSettingsView() {
     const bool fromClipboard = !showingSettings_ && window_.IsVisible();
     showingSettings_ = true;
+    config_.launchAtStartup = StartupManager::IsEnabled();
     if (settingsWindow_) {
         settingsWindow_->OpenDefaultTab();
         settingsWindow_->SyncFromConfig(config_, hotkeyManager_.ActiveHotkey(), lastHotkeyNotice_);
@@ -358,7 +370,7 @@ void Application::ShowSettingsView() {
     window_.ShowAndFocus();
 }
 
-std::string Application::RebindHotkeys(bool notifyBalloon) {
+std::string Application::RebindHotkeys(bool notifyBalloon, bool quietReadyBalloon) {
     const auto result = hotkeyManager_.RegisterWithFallback(
         window_.Handle(), config_.primaryHotkey, config_.fallbackHotkey);
     lastHotkeyNotice_ = result.statusNotice;
@@ -375,7 +387,7 @@ std::string Application::RebindHotkeys(bool notifyBalloon) {
     if (notifyBalloon) {
         if (!result.registered || result.fellBackToSecondary) {
             trayIcon_.ShowBalloon("QuickClip 热键冲突提示", result.statusNotice, true);
-        } else {
+        } else if (!quietReadyBalloon) {
             trayIcon_.ShowBalloon(
                 "QuickClip 已在后台就绪",
                 "按 " + result.activeHotkey + " 唤出剪贴板历史，右键托盘图标可进入设置中心。",
@@ -427,6 +439,15 @@ void Application::SetExcludedApps(const std::vector<std::string>& apps) {
     config_.excludedApps = apps;
     privacyPolicy_.SetExcludedApps(apps);
     core::ConfigManager::Save(configFilePath_, config_);
+}
+
+bool Application::SetLaunchAtStartup(bool enabled, std::string& outError) {
+    if (!StartupManager::SetEnabled(enabled, outError)) {
+        return false;
+    }
+    config_.launchAtStartup = enabled;
+    core::ConfigManager::Save(configFilePath_, config_);
+    return true;
 }
 
 void Application::ApplyAppearanceOptions(const ui::WindowAppearanceOptions& options) {
@@ -503,6 +524,10 @@ void Application::ResetDefaultSettings() {
     config_.dataDir = preservedDataDir;
     config_.clipboardWallpaper = preservedClipboardWp;
     config_.settingsWallpaper = preservedSettingsWp;
+
+    std::string startupErr;
+    StartupManager::SetEnabled(false, startupErr);
+    config_.launchAtStartup = StartupManager::IsEnabled();
 
     privacyPolicy_.UpdateFromConfig(config_);
     if (pipeline_) {

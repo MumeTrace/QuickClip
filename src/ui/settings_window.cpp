@@ -9,6 +9,7 @@
 
 #include <imgui.h>
 #include <windows.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -74,6 +75,58 @@ void DrawCenteredClippedText(ImDrawList* dl,
     dl->PushClipRect(rectMin, rectMax, true);
     dl->AddText(ImVec2(x, y), ImGui::ColorConvertFloat4ToU32(color), text);
     dl->PopClipRect();
+}
+
+/**
+ * @brief 矢量绘制 GitHub Octocat 圆形徽标（高 DPI 无锯齿）
+ */
+void DrawGitHubOctocatIcon(ImDrawList* dl,
+                           const ImVec2& center,
+                           float radius,
+                           ImU32 badgeColor,
+                           ImU32 silhouetteColor) noexcept {
+    if (dl == nullptr || radius <= 2.0f) {
+        return;
+    }
+
+    // 外层圆形实心徽章底
+    dl->AddCircleFilled(center, radius, badgeColor, 32);
+
+    // 内部经典 Octocat 剪影：圆头 + 左右双猫耳 + 底部躯干 + 左侧小尾巴
+    const ImVec2 headCenter(center.x, center.y - radius * 0.08f);
+    const float headRx = radius * 0.46f;
+    const float headRy = radius * 0.37f;
+    dl->AddEllipseFilled(headCenter, ImVec2(headRx, headRy), silhouetteColor, 0.0f, 24);
+
+    // 左猫耳
+    dl->AddTriangleFilled(
+        ImVec2(center.x - radius * 0.40f, center.y - radius * 0.20f),
+        ImVec2(center.x - radius * 0.36f, center.y - radius * 0.62f),
+        ImVec2(center.x - radius * 0.12f, center.y - radius * 0.40f),
+        silhouetteColor);
+    // 右猫耳
+    dl->AddTriangleFilled(
+        ImVec2(center.x + radius * 0.40f, center.y - radius * 0.20f),
+        ImVec2(center.x + radius * 0.36f, center.y - radius * 0.62f),
+        ImVec2(center.x + radius * 0.12f, center.y - radius * 0.40f),
+        silhouetteColor);
+
+    // 下半身肩部与躯干（贴合圆底形成 Invertocat 标志轮廓）
+    dl->AddRectFilled(
+        ImVec2(center.x - radius * 0.28f, center.y + radius * 0.22f),
+        ImVec2(center.x + radius * 0.28f, center.y + radius * 0.96f),
+        silhouetteColor,
+        radius * 0.22f);
+
+    // 左侧标志性小尾巴弧线
+    dl->AddBezierCubic(
+        ImVec2(center.x - radius * 0.24f, center.y + radius * 0.62f),
+        ImVec2(center.x - radius * 0.56f, center.y + radius * 0.66f),
+        ImVec2(center.x - radius * 0.58f, center.y + radius * 0.40f),
+        ImVec2(center.x - radius * 0.72f, center.y + radius * 0.42f),
+        silhouetteColor,
+        std::max(1.4f, radius * 0.16f),
+        12);
 }
 
 /**
@@ -196,6 +249,7 @@ void SettingsWindow::SyncFromConfig(const core::AppConfig& config,
     draftQuotaMiB_ = static_cast<int>(std::clamp<std::uint64_t>(appliedQuotaBytes_ / kOneMiB, 1ULL, 65536ULL));
     paused_ = config.paused;
     strictMode_ = config.strictMode;
+    launchAtStartup_ = config.launchAtStartup;
     primaryHotkeyIndex_ = (config.primaryHotkey == "Ctrl+Alt+V") ? 1 : 0;
 
     appearance_.themeMode = config.themeMode;
@@ -606,7 +660,9 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
         const float itemGap = 6.0f * dpiScale;
         const float navPad = 6.0f * dpiScale;
         const ImVec2 navOrigin = ImGui::GetCursorScreenPos();
-        const float panelH = itemH * 3.0f + itemGap * 2.0f + navPad * 2.0f;
+        const float minPanelH = itemH * 3.0f + itemGap * 2.0f + navPad * 2.0f;
+        // 左侧导航毛玻璃面板拉满至与右侧内容区等高，构成标准 M3 侧边导航栏
+        const float panelH = std::max(minPanelH, ImGui::GetContentRegionAvail().y - 2.0f * dpiScale);
         const ImVec2 navPanelMax(navOrigin.x + navW, navOrigin.y + panelH);
         ImDrawList* navDl = ImGui::GetWindowDrawList();
 
@@ -658,6 +714,16 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
             if (clicked) {
                 onSelectNavTab(i);
             }
+        }
+
+        // 侧边栏底部留白处放置淡雅版本号标识，平衡全高侧栏视觉重心
+        const float versionAreaTop = navOrigin.y + minPanelH + 10.0f * dpiScale;
+        const float versionLineH = ImGui::GetTextLineHeight();
+        if (navPanelMax.y - versionAreaTop >= versionLineH + 14.0f * dpiScale) {
+            const std::string verTag = std::string("QuickClip v") + QUICKCLIP_VERSION_STRING;
+            const ImVec2 verMin(navOrigin.x + navPad, navPanelMax.y - versionLineH - 12.0f * dpiScale);
+            const ImVec2 verMax(navPanelMax.x - navPad, navPanelMax.y - 8.0f * dpiScale);
+            DrawCenteredClippedText(navDl, verMin, verMax, palette.textMuted, verTag.c_str());
         }
         ImGui::EndChild();
 
@@ -1039,7 +1105,53 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     ImGui::TextColored(palette.textPrimary, "设置");
     ImGui::Dummy(ImVec2(0.0f, 6.0f * dpiScale));
 
-    // 卡片 1：外观与窗口行为
+    // 卡片 1：启动与唤出（开机自启 + 全局热键）
+    BeginArticleCard("##card_hotkey", palette, dpiScale, glass.winMin, glass.winMax, glass.wpView, appliedSettingsWallpaper_);
+    ImGui::TextColored(palette.textPrimary, "启动与唤出");
+    ImGui::Spacing();
+
+    if (ImGui::Checkbox("开机自动启动（随 Windows 登录后台运行）", &launchAtStartup_)) {
+        if (actions_.onSetLaunchAtStartup) {
+            std::string err;
+            if (actions_.onSetLaunchAtStartup(launchAtStartup_, err)) {
+                feedbackMessage_ = launchAtStartup_
+                                       ? "已开启开机自动启动，下次登录 Windows 后将在托盘静默就绪。"
+                                       : "已关闭开机自动启动。";
+                feedbackIsError_ = false;
+            } else {
+                launchAtStartup_ = !launchAtStartup_;
+                feedbackMessage_ = err.empty() ? "开机自启设置失败，请检查系统权限。" : err;
+                feedbackIsError_ = true;
+            }
+        }
+    }
+    DrawWrappedColoredText(palette.textMuted, "写入当前用户启动项（HKCU\\...\\Run），无需管理员权限，随时可关闭。");
+
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Separator, palette.settingsCardBorder);
+    ImGui::Separator();
+    ImGui::PopStyleColor();
+    ImGui::Spacing();
+
+    static constexpr const char* kHotkeyOptions[2] = {"Win+V", "Ctrl+Alt+V"};
+    const float hkW = std::clamp(ImGui::GetContentRegionAvail().x - 100.0f * dpiScale, 120.0f * dpiScale, 180.0f * dpiScale);
+    ImGui::SetNextItemWidth(hkW);
+    if (ImGui::Combo("首选快捷键", &primaryHotkeyIndex_, kHotkeyOptions, 2)) {
+        if (actions_.onChangePrimaryHotkey) {
+            feedbackMessage_ = actions_.onChangePrimaryHotkey(kHotkeyOptions[primaryHotkeyIndex_]);
+            feedbackIsError_ = false;
+        }
+    }
+
+    const std::string activeLine = "当前生效热键：" + (activeHotkey_.empty() ? std::string("仅托盘入口") : activeHotkey_);
+    ImGui::TextWrapped("%s", activeLine.c_str());
+    if (!hotkeyNotice_.empty()) {
+        DrawWrappedColoredText(palette.textMuted, hotkeyNotice_.c_str());
+    }
+    DrawWrappedColoredText(palette.textMuted, "系统冲突时自动启用精准接管或备用组合，并始终保留系统托盘入口。");
+    EndArticleCard(dpiScale);
+
+    // 卡片 2：外观与窗口行为
     BeginArticleCard("##card_appearance", palette, dpiScale, glass.winMin, glass.winMax, glass.wpView, appliedSettingsWallpaper_);
     ImGui::TextColored(palette.textPrimary, "外观与窗口");
     ImGui::Spacing();
@@ -1086,10 +1198,10 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     }
     EndArticleCard(dpiScale);
 
-    // 卡片 2：双窗口独立壁纸、裁剪与实时预览
+    // 卡片 3：双窗口独立壁纸、裁剪与实时预览
     RenderWallpaperEditorCard(palette, dpiScale, glass);
 
-    // 卡片 3：记录与隐私
+    // 卡片 4：记录与隐私
     BeginArticleCard("##card_privacy", palette, dpiScale, glass.winMin, glass.winMax, glass.wpView, appliedSettingsWallpaper_);
     ImGui::TextColored(palette.textPrimary, "记录与隐私");
     ImGui::Spacing();
@@ -1133,38 +1245,16 @@ void SettingsWindow::RenderGeneralTab(const UiThemePalette& palette, float dpiSc
     DrawWrappedColoredText(palette.textMuted, "声明禁止历史的内容始终跳过。未标记的密码可能与普通文本无异，不按位数猜测密码。");
     EndArticleCard(dpiScale);
 
-    // 卡片 4：唤出方式
-    BeginArticleCard("##card_hotkey", palette, dpiScale, glass.winMin, glass.winMax, glass.wpView, appliedSettingsWallpaper_);
-    ImGui::TextColored(palette.textPrimary, "唤出方式");
-    ImGui::Spacing();
-
-    static constexpr const char* kHotkeyOptions[2] = {"Win+V", "Ctrl+Alt+V"};
-    const float hkW = std::clamp(ImGui::GetContentRegionAvail().x - 100.0f * dpiScale, 120.0f * dpiScale, 180.0f * dpiScale);
-    ImGui::SetNextItemWidth(hkW);
-    if (ImGui::Combo("首选快捷键", &primaryHotkeyIndex_, kHotkeyOptions, 2)) {
-        if (actions_.onChangePrimaryHotkey) {
-            feedbackMessage_ = actions_.onChangePrimaryHotkey(kHotkeyOptions[primaryHotkeyIndex_]);
-            feedbackIsError_ = false;
-        }
-    }
-
-    const std::string activeLine = "当前生效热键：" + (activeHotkey_.empty() ? std::string("仅托盘入口") : activeHotkey_);
-    ImGui::TextWrapped("%s", activeLine.c_str());
-    if (!hotkeyNotice_.empty()) {
-        DrawWrappedColoredText(palette.textMuted, hotkeyNotice_.c_str());
-    }
-    DrawWrappedColoredText(palette.textMuted, "系统冲突时自动启用精准接管或备用组合，并始终保留系统托盘入口。");
-    EndArticleCard(dpiScale);
-
     if (DrawOutlinedButton("恢复默认设置…", palette, dpiScale, false, hasWallpaper)) {
         ripple_.Trigger(ImGui::GetMousePos(), 64.0f * dpiScale, glass.nowUs, 220ULL);
         pendingModal_ = ConfirmModalKind::ResetDefaults;
         modalTitle_ = "恢复默认设置？";
-        modalDetail_ = "保留历史与已设置壁纸，重置上限（500 条 / 256 MiB）、外观开关、隐私配置和快捷键（Win+V）。";
+        modalDetail_ = "保留历史与已设置壁纸，重置上限（500 条 / 256 MiB）、开机自启、外观开关、隐私配置和快捷键（Win+V）。";
     }
 }
 
 void SettingsWindow::RenderAboutTab(const UiThemePalette& palette, float dpiScale, const GlassRenderContext& glass) {
+    const bool hasWallpaper = glass.wpView.ready && glass.wpView.srv != nullptr;
     ImGui::TextColored(palette.textPrimary, "关于");
     ImGui::Dummy(ImVec2(0.0f, 6.0f * dpiScale));
 
@@ -1181,6 +1271,66 @@ void SettingsWindow::RenderAboutTab(const UiThemePalette& palette, float dpiScal
     }
     ImGui::Spacing();
     DrawWrappedColoredText(palette.textMuted, "所有历史数据、缓存与界面壁纸均保存在用户目录，与安装目录分离，不上传云端。");
+
+    // GitHub 开源仓库胶囊按钮（带矢量 Octocat 图标，点击使用默认浏览器打开）
+    ImGui::Spacing();
+    ImGui::Spacing();
+    const char* repoLabel = "GitHub · MumeTrace/QuickClip";
+    const char* arrowLabel = "↗";
+    const float iconDiameter = 22.0f * dpiScale;
+    const ImVec2 labelSz = ImGui::CalcTextSize(repoLabel);
+    const ImVec2 arrowSz = ImGui::CalcTextSize(arrowLabel);
+    const float btnH = 38.0f * dpiScale;
+    const float desiredW = iconDiameter + labelSz.x + arrowSz.x + 40.0f * dpiScale;
+    const float btnW = std::min(ImGui::GetContentRegionAvail().x, desiredW);
+
+    const ImVec2 btnMin = ImGui::GetCursorScreenPos();
+    const ImVec2 btnMax(btnMin.x + btnW, btnMin.y + btnH);
+    const bool repoClicked = ImGui::InvisibleButton("##github_repo_link", ImVec2(btnW, btnH));
+    const bool repoHovered = ImGui::IsItemHovered();
+    const bool repoActive = ImGui::IsItemActive();
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec4 btnTint = repoActive ? palette.cardSelectedBg
+                                : (repoHovered ? palette.brandBlueHoverBg
+                                               : SurfaceWithAlpha(palette.cardBg, hasWallpaper, 0.78f));
+    const ImVec4 btnBorder = repoHovered ? palette.brandBlue : palette.settingsInputBorder;
+    WallpaperManager::DrawGlassPanel(
+        dl, btnMin, btnMax, glass.winMin, glass.winMax, glass.wpView, appliedSettingsWallpaper_,
+        palette, btnTint, btnBorder, btnH * 0.5f, repoHovered ? 1.4f : 1.0f);
+
+    const ImVec2 iconCenter(btnMin.x + 12.0f * dpiScale + iconDiameter * 0.5f, btnMin.y + btnH * 0.5f);
+    const ImU32 badgeCol = ImGui::ColorConvertFloat4ToU32(repoHovered ? palette.brandBlue : palette.textPrimary);
+    const ImU32 catCutoutCol = ImGui::ColorConvertFloat4ToU32(
+        repoHovered ? palette.onAccentText : (palette.isDark ? palette.mainWindowBg : palette.cardBg));
+    DrawGitHubOctocatIcon(dl, iconCenter, iconDiameter * 0.5f, badgeCol, catCutoutCol);
+
+    const float textLeft = iconCenter.x + iconDiameter * 0.5f + 9.0f * dpiScale;
+    const float arrowRightPad = 14.0f * dpiScale;
+    const float textMaxX = btnMax.x - arrowSz.x - arrowRightPad - 6.0f * dpiScale;
+    dl->PushClipRect(ImVec2(textLeft, btnMin.y), ImVec2(std::max(textLeft + 10.0f, textMaxX), btnMax.y), true);
+    dl->AddText(
+        ImVec2(textLeft, btnMin.y + (btnH - labelSz.y) * 0.5f),
+        ImGui::ColorConvertFloat4ToU32(repoHovered ? palette.brandBlue : palette.textPrimary),
+        repoLabel);
+    dl->PopClipRect();
+
+    dl->AddText(
+        ImVec2(btnMax.x - arrowSz.x - arrowRightPad, btnMin.y + (btnH - arrowSz.y) * 0.5f),
+        ImGui::ColorConvertFloat4ToU32(repoHovered ? palette.brandBlue : palette.textMuted),
+        arrowLabel);
+
+    if (repoHovered) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        DrawGlassTooltip(palette, dpiScale, "在浏览器中打开 GitHub 仓库", "https://github.com/MumeTrace/QuickClip");
+    }
+    if (repoClicked) {
+        ripple_.Trigger(ImGui::GetMousePos(), btnW * 0.5f, glass.nowUs, 260ULL);
+        ShellExecuteW(nullptr, L"open", L"https://github.com/MumeTrace/QuickClip", nullptr, nullptr, SW_SHOWNORMAL);
+        feedbackMessage_ = "已在默认浏览器中打开 GitHub 仓库页面。";
+        feedbackIsError_ = false;
+    }
+
     EndArticleCard(dpiScale);
 }
 
