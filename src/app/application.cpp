@@ -198,6 +198,7 @@ int Application::Run(HINSTANCE instance, bool launchedFromAutostart) {
     windowCallbacks.onBeforeHide = [this]() {
         if (thumbnailCache_) {
             thumbnailCache_->SetWindowVisible(false);
+            thumbnailCache_->ClearGpuTextures();
         }
     };
     windowCallbacks.hasActiveModal = [this]() {

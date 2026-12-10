@@ -211,8 +211,14 @@ void ImageThumbnailCache::ClearGpuTextures() noexcept {
     cache_.clear();
     currentVramBytes_ = 0;
 
-    std::lock_guard<std::mutex> lock(requestMutex_);
-    pendingIds_.clear();
+    {
+        std::lock_guard<std::mutex> lock(requestMutex_);
+        pendingIds_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(uploadMutex_);
+        uploadQueue_.clear();
+    }
 }
 
 void ImageThumbnailCache::EnforceVramBudget() {

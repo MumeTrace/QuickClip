@@ -248,6 +248,8 @@ private:
     void ComputeShadowInsetsPx(int& left, int& top, int& right, int& bottom) const noexcept;
 
     void LoadFontsForScale(float dpiScale);
+    void ReleaseFontCpuBuffers() noexcept;
+    void TrimGraphicsMemory() noexcept;
     void RefreshSystemThemeAndDwm() noexcept;
     void ApplyWindowStyleAndFrame() noexcept;
     void ApplyWindowOpacity() noexcept;

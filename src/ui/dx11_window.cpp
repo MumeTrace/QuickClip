@@ -215,9 +215,15 @@ bool Dx11Window::Create(HINSTANCE instance,
     }
     imguiInitialized_ = true;
 
+    // 启动即完成字体 GPU 上传并释放 CPU 侧 TTF 原文件与 RGBA32 像素拷贝，再修剪后台驱动缓存
+    if (ImGui_ImplDX11_CreateDeviceObjects()) {
+        ReleaseFontCpuBuffers();
+    }
+
     ShowWindow(hwnd_, SW_HIDE);
     visible_ = false;
     scheduler_.SetVisible(false);
+    TrimGraphicsMemory();
     return true;
 }
 
@@ -395,6 +401,8 @@ void Dx11Window::Hide() noexcept {
     windowFocused_ = false;
     imeComposing_ = false;
     scheduler_.SetVisible(false);
+    // 窗口退入后台托盘时通知显卡驱动立即回收临时显存与内存缓存
+    TrimGraphicsMemory();
 }
 
 void Dx11Window::ToggleVisibility() {
@@ -1093,6 +1101,32 @@ void Dx11Window::LoadFontsForScale(float dpiScale) {
     }
 }
 
+void Dx11Window::ReleaseFontCpuBuffers() noexcept {
+    if (!imguiInitialized_) {
+        return;
+    }
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.Fonts != nullptr && io.Fonts->TexID != 0 && !io.Fonts->Locked &&
+        (io.Fonts->TexPixelsRGBA32 != nullptr || io.Fonts->TexPixelsAlpha8 != nullptr ||
+         !io.Fonts->ConfigData.empty())) {
+        io.Fonts->ClearInputData();
+        io.Fonts->ClearTexData();
+    }
+}
+
+void Dx11Window::TrimGraphicsMemory() noexcept {
+    if (d3dDeviceContext_ != nullptr) {
+        d3dDeviceContext_->Flush();
+    }
+    if (d3dDevice_ != nullptr) {
+        IDXGIDevice3* dxgiDevice3 = nullptr;
+        if (SUCCEEDED(d3dDevice_->QueryInterface(IID_PPV_ARGS(&dxgiDevice3))) && dxgiDevice3 != nullptr) {
+            dxgiDevice3->Trim();
+            dxgiDevice3->Release();
+        }
+    }
+}
+
 void Dx11Window::RefreshSystemThemeAndDwm() noexcept {
     systemDark_ = DetectSystemDarkTheme();
     highContrast_ = DetectSystemHighContrast();
@@ -1216,6 +1250,7 @@ void Dx11Window::RenderFrame(std::uint64_t nowUs) {
     }
 
     ImGui_ImplDX11_NewFrame();
+    ReleaseFontCpuBuffers();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
 
