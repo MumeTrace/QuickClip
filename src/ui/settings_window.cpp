@@ -770,7 +770,7 @@ void SettingsWindow::Render(FrameRenderContext& ctx) {
 
     RenderConfirmModal(palette, dpiScale);
 
-    if (activeModal_ == ConfirmModalKind::None && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    if (activeModal_ == ConfirmModalKind::None && !ctx.imeComposing && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         if (actions_.onBackToClipboard) {
             actions_.onBackToClipboard();
         }

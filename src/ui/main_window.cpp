@@ -865,7 +865,7 @@ void MainWindow::DeleteItemAt(std::size_t index) {
 }
 
 void MainWindow::HandleKeyboardNavigation(bool imeComposing) {
-    if (clearModalOpen_ || detailModalOpen_) {
+    if (clearModalOpen_ || detailModalOpen_ || imeComposing) {
         return;
     }
 
@@ -898,8 +898,7 @@ void MainWindow::HandleKeyboardNavigation(bool imeComposing) {
             selectedClipId_ = items_[currentIndex - 1].id;
             scrollToSelected_ = true;
         }
-    } else if (!imeComposing &&
-               (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
         CommitSelection(selectedClipId_, true);
     }
 }

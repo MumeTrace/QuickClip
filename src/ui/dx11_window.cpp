@@ -9,6 +9,7 @@
 
 #include <dwmapi.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
 #include <windowsx.h>
@@ -369,6 +370,11 @@ void Dx11Window::ShowAndFocus() {
         }
     }
     SetActiveWindow(hwnd_);
+    SetFocus(hwnd_);
+    if (imguiInitialized_) {
+        // 确保窗口重新唤出后 ImGui 焦点态同步恢复，避免 AppFocusLost 残留清空键盘输入
+        ImGui::GetIO().AddFocusEvent(true);
+    }
     visible_ = true;
     windowFocused_ = true;
     scheduler_.SetMinimized(false);
@@ -601,7 +607,10 @@ LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         case WM_SYSKEYDOWN:
         case WM_SYSKEYUP:
         case WM_CHAR:
+        case WM_IME_CHAR:
         case WM_IME_COMPOSITION:
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
         case WM_MOUSELEAVE:
             scheduler_.MarkInputEvent();
             break;
@@ -717,6 +726,13 @@ LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             Hide();
             return 0;
 
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+            if (GetFocus() != hwnd) {
+                SetFocus(hwnd);
+            }
+            break;
+
         case WM_ACTIVATE: {
             const bool active = (LOWORD(wParam) != WA_INACTIVE);
             windowFocused_ = active;
@@ -735,7 +751,8 @@ LRESULT Dx11Window::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
                     Hide();
                 }
             }
-            return 0;
+            // 交回 DefWindowProcW 执行标准 SetFocus 流程，确保键盘与输入法正常绑定当前窗口
+            break;
         }
 
         case kHistoryUpdatedMessage:
@@ -1246,6 +1263,12 @@ void Dx11Window::RenderFrame(std::uint64_t nowUs) {
         }
     }
     scheduler_.SetNextAnimationDeadlineMs(nextDeadline);
+
+    // 若 ImGui 输入事件队列因分帧滴流仍有剩余按键或字符，主动标记下一帧继续排空
+    if (ImGuiContext* imguiCtx = ImGui::GetCurrentContext();
+        imguiCtx != nullptr && !imguiCtx->InputEventsQueue.empty()) {
+        scheduler_.MarkDirty();
+    }
 
     ImGui::Render();
     const float clearColor[4] = {
