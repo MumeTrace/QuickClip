@@ -1,0 +1,53 @@
+#include <winver.h>
+#include "resource.h"
+
+#pragma code_page(65001)
+
+#ifndef QUICKCLIP_VERSION_MAJOR
+#define QUICKCLIP_VERSION_MAJOR 1
+#endif
+#ifndef QUICKCLIP_VERSION_MINOR
+#define QUICKCLIP_VERSION_MINOR 6
+#endif
+#ifndef QUICKCLIP_VERSION_PATCH
+#define QUICKCLIP_VERSION_PATCH 0
+#endif
+#ifndef QUICKCLIP_VERSION_STRING
+#define QUICKCLIP_VERSION_STRING "1.6.0"
+#endif
+
+// 主程序、任务栏与系统托盘多尺寸图标资源（16/20/24/32/48/64/128/256）
+IDI_QUICKCLIP_APP ICON "icons/quickclip.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION QUICKCLIP_VERSION_MAJOR,QUICKCLIP_VERSION_MINOR,QUICKCLIP_VERSION_PATCH,0
+ PRODUCTVERSION QUICKCLIP_VERSION_MAJOR,QUICKCLIP_VERSION_MINOR,QUICKCLIP_VERSION_PATCH,0
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS VS_FF_DEBUG
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "MumeTrace"
+            VALUE "FileDescription", "QuickClip Windows 本地剪贴板历史管理器"
+            VALUE "FileVersion", QUICKCLIP_VERSION_STRING ".0"
+            VALUE "InternalName", "QuickClip.exe"
+            VALUE "LegalCopyright", "Copyright (C) 2026 MumeTrace"
+            VALUE "OriginalFilename", "QuickClip.exe"
+            VALUE "ProductName", "QuickClip"
+            VALUE "ProductVersion", QUICKCLIP_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

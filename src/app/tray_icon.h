@@ -25,6 +25,8 @@ struct TrayCallbacks {
     std::function<void()> onToggleWindow;
     /** 直接打开设置中心 */
     std::function<void()> onOpenSettings;
+    /** 直接打开“关于”页（查看版本与仓库信息） */
+    std::function<void()> onOpenAbout;
     /** 切换暂停/恢复剪贴板记录 */
     std::function<void()> onTogglePause;
     /** 清空非置顶历史记录 */
@@ -117,6 +119,8 @@ private:
     bool added_ = false;
     /** 当前托盘图标资源句柄 */
     HICON icon_ = nullptr;
+    /** 当前 icon_ 是否由本对象独占创建（移除时需 DestroyIcon） */
+    bool ownsIcon_ = false;
     /** Explorer 重启广播消息 ID */
     UINT taskbarCreatedMsg_ = 0;
 };

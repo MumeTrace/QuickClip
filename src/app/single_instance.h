@@ -44,6 +44,21 @@ public:
      */
     static UINT ActivateWindowMessage() noexcept;
 
+    /**
+     * @brief 获取跨进程约定的“安全退出已有实例”自定义消息 ID（供安装升级与卸载调用）
+     *
+     * @return UINT RegisterWindowMessageW 返回的唯一消息编号
+     */
+    static UINT GracefulExitMessage() noexcept;
+
+    /**
+     * @brief 向正在运行的同用户 QuickClip 实例发送安全退出消息并等待其完成清理退出
+     *
+     * @param timeoutMs 最长等待毫秒数（默认 4000ms）
+     * @return true 已无运行实例或已成功等待原实例退出；false 超时未退出
+     */
+    static bool RequestRunningInstanceExit(DWORD timeoutMs = 4000U) noexcept;
+
 private:
     /** 命名互斥量内核句柄 */
     HANDLE mutexHandle_ = nullptr;

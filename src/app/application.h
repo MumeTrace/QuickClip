@@ -56,7 +56,8 @@ public:
 private:
     void Shutdown() noexcept;
     void ShowClipboardView();
-    void ShowSettingsView();
+    void ShowSettingsView(ui::SettingsTab initialTab = ui::SettingsTab::StorageAndLimits);
+    void ShowAboutView();
     std::string RebindHotkeys(bool notifyBalloon, bool quietReadyBalloon = false);
     bool ApplyStorageLimits(std::uint32_t maxCount, std::uint64_t maxBytes, std::uint64_t& outEvicted);
     void SetPaused(bool paused);

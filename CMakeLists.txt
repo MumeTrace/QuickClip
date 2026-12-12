@@ -9,11 +9,21 @@
 
 cmake_minimum_required(VERSION 3.24)
 
+# 启用 CMP0091 以支持通过 CMAKE_MSVC_RUNTIME_LIBRARY 静态链接 C/C++ 运行库（免额外安装 VC++ Redistributable）
+if(POLICY CMP0091)
+    cmake_policy(SET CMP0091 NEW)
+endif()
+
 project(QuickClip
-    VERSION 1.5.9
+    VERSION 1.6.0
     DESCRIPTION "Lightweight Windows Clipboard History Manager"
     LANGUAGES C CXX
 )
+
+# 静态链接 MSVC 运行库（Release=/MT, Debug=/MTd），确保洁净 Windows 账户零运行库依赖直接运行
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 # 强制启用 C++20 标准并关闭编译器非标准扩展
 set(CMAKE_CXX_STANDARD 20)
@@ -99,6 +109,7 @@ add_library(quickclip_platform STATIC
 
 target_include_directories(quickclip_platform PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources"
 )
 
 target_link_libraries(quickclip_platform PUBLIC
@@ -144,11 +155,18 @@ target_link_libraries(quickclip_ui PUBLIC
 add_executable(QuickClip WIN32
     src/app/application.cpp
     src/app/main.cpp
+    resources/quickclip.rc
 )
 
 target_link_libraries(QuickClip PRIVATE
     quickclip_ui
 )
+
+# Release 分离生成独立 PDB 调试符号（不打入用户安装包）并启用链接期无用节裁剪
+if(MSVC)
+    target_compile_options(QuickClip PRIVATE $<$<CONFIG:Release>:/Zi>)
+    target_link_options(QuickClip PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
+endif()
 
 # ------------------------------------------------------------------------------
 # 5. 单元测试与 CTest 集成

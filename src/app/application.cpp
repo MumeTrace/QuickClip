@@ -238,6 +238,10 @@ int Application::Run(HINSTANCE instance, bool launchedFromAutostart) {
             ShowClipboardView();
             return true;
         }
+        if (msg == SingleInstanceGuard::GracefulExitMessage()) {
+            window_.RequestQuit();
+            return true;
+        }
         if (msg == ui::Dx11Window::kHistoryUpdatedMessage) {
             if (mainWindow_) {
                 mainWindow_->MarkDirty();
@@ -282,6 +286,7 @@ int Application::Run(HINSTANCE instance, bool launchedFromAutostart) {
         }
     };
     trayCallbacks.onOpenSettings = [this]() { ShowSettingsView(); };
+    trayCallbacks.onOpenAbout = [this]() { ShowAboutView(); };
     trayCallbacks.onTogglePause = [this]() { TogglePause(); };
     trayCallbacks.onClearUnpinned = [this]() { ClearHistory(false); };
     trayCallbacks.onExit = [this]() { window_.RequestQuit(); };
@@ -357,18 +362,22 @@ void Application::ShowClipboardView() {
     }
 }
 
-void Application::ShowSettingsView() {
+void Application::ShowSettingsView(ui::SettingsTab initialTab) {
     const bool fromClipboard = !showingSettings_ && window_.IsVisible();
     showingSettings_ = true;
     config_.launchAtStartup = StartupManager::IsEnabled();
     if (settingsWindow_) {
-        settingsWindow_->OpenDefaultTab();
+        settingsWindow_->OpenTab(initialTab);
         settingsWindow_->SyncFromConfig(config_, hotkeyManager_.ActiveHotkey(), lastHotkeyNotice_);
         settingsWindow_->PlayEnterTransition(fromClipboard ? 1.0f : 0.0f);
     }
     window_.SetTitle(L"QuickClip - 设置中心");
     window_.SetWindowSize(kSettingsWindowLogicalWidth, kSettingsWindowLogicalHeight);
     window_.ShowAndFocus();
+}
+
+void Application::ShowAboutView() {
+    ShowSettingsView(ui::SettingsTab::About);
 }
 
 std::string Application::RebindHotkeys(bool notifyBalloon, bool quietReadyBalloon) {

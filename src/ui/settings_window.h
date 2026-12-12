@@ -121,6 +121,11 @@ public:
     void OpenDefaultTab() noexcept;
 
     /**
+     * @brief 打开设置页并切换至指定导航分类（如托盘“关于”菜单直达关于页）
+     */
+    void OpenTab(SettingsTab tab) noexcept;
+
+    /**
      * @brief 启动设置页进场切换动画（direction: +1 从剪贴板右滑进场，0 轻淡入）
      */
     void PlayEnterTransition(float direction = 1.0f) noexcept;

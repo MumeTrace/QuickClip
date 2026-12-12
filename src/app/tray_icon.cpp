@@ -10,6 +10,8 @@
 #include <cwchar>
 #include <string>
 
+#include "resource.h"
+
 namespace quickclip::app {
 
 namespace {
@@ -22,7 +24,8 @@ constexpr UINT kCmdOpen = 2001;
 constexpr UINT kCmdSettings = 2002;
 constexpr UINT kCmdTogglePause = 2003;
 constexpr UINT kCmdClearUnpinned = 2004;
-constexpr UINT kCmdExit = 2005;
+constexpr UINT kCmdAbout = 2005;
+constexpr UINT kCmdExit = 2006;
 
 /**
  * @brief 将 UTF-8 短文案转换为 Win32 宽字符串（仅用于托盘气泡提示）
@@ -57,8 +60,22 @@ bool TrayIcon::Create(HWND ownerWindow, TrayCallbacks callbacks) {
     callbacks_ = std::move(callbacks);
     taskbarCreatedMsg_ = RegisterWindowMessageW(L"TaskbarCreated");
 
-    // 暂用系统默认应用图标，后续替换为自定义多尺寸图标资源
-    icon_ = LoadIconW(nullptr, IDI_APPLICATION);
+    // 按系统当前托盘小图标像素尺寸加载嵌入的多尺寸应用图标，无资源时回退系统默认图标
+    const int iconW = GetSystemMetrics(SM_CXSMICON);
+    const int iconH = GetSystemMetrics(SM_CYSMICON);
+    icon_ = static_cast<HICON>(LoadImageW(
+        GetModuleHandleW(nullptr),
+        MAKEINTRESOURCEW(IDI_QUICKCLIP_APP),
+        IMAGE_ICON,
+        iconW > 0 ? iconW : 16,
+        iconH > 0 ? iconH : 16,
+        LR_DEFAULTCOLOR));
+    if (icon_ != nullptr) {
+        ownsIcon_ = true;
+    } else {
+        icon_ = LoadIconW(nullptr, IDI_APPLICATION);
+        ownsIcon_ = false;
+    }
     return AddNotifyIcon();
 }
 
@@ -98,6 +115,11 @@ void TrayIcon::Remove() noexcept {
         Shell_NotifyIconW(NIM_DELETE, &nid);
         added_ = false;
     }
+    if (ownsIcon_ && icon_ != nullptr) {
+        DestroyIcon(icon_);
+    }
+    icon_ = nullptr;
+    ownsIcon_ = false;
     ownerWindow_ = nullptr;
 }
 
@@ -184,6 +206,7 @@ void TrayIcon::ShowContextMenu() {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kCmdClearUnpinned, L"清空历史（保留置顶）");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kCmdAbout, L"关于 QuickClip...");
     AppendMenuW(menu, MF_STRING, kCmdExit, L"退出 QuickClip");
 
     POINT cursorPos{};
@@ -221,6 +244,13 @@ void TrayIcon::ShowContextMenu() {
         case kCmdClearUnpinned:
             if (callbacks_.onClearUnpinned) {
                 callbacks_.onClearUnpinned();
+            }
+            break;
+        case kCmdAbout:
+            if (callbacks_.onOpenAbout) {
+                callbacks_.onOpenAbout();
+            } else if (callbacks_.onOpenSettings) {
+                callbacks_.onOpenSettings();
             }
             break;
         case kCmdExit:

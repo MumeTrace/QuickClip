@@ -11,9 +11,64 @@
 #include <objbase.h>
 
 #include "app/application.h"
+#include "app/single_instance.h"
 #include "app/startup_manager.h"
 #include "core/exceptions.h"
 #include "core/logger.h"
+
+#include <cwctype>
+#include <string_view>
+
+namespace {
+
+bool HasCliFlag(std::wstring_view cmdLine, std::wstring_view flag) noexcept {
+    if (cmdLine.empty() || flag.empty()) {
+        return false;
+    }
+    std::size_t pos = 0;
+    while (pos < cmdLine.size()) {
+        while (pos < cmdLine.size() && std::iswspace(cmdLine[pos]) != 0) {
+            ++pos;
+        }
+        if (pos >= cmdLine.size()) {
+            break;
+        }
+        const bool quoted = (cmdLine[pos] == L'"');
+        if (quoted) {
+            ++pos;
+        }
+        const std::size_t start = pos;
+        while (pos < cmdLine.size()) {
+            if (quoted) {
+                if (cmdLine[pos] == L'"') {
+                    break;
+                }
+            } else if (std::iswspace(cmdLine[pos]) != 0) {
+                break;
+            }
+            ++pos;
+        }
+        const std::wstring_view token = cmdLine.substr(start, pos - start);
+        if (quoted && pos < cmdLine.size() && cmdLine[pos] == L'"') {
+            ++pos;
+        }
+        if (token.size() == flag.size()) {
+            bool matched = true;
+            for (std::size_t i = 0; i < token.size(); ++i) {
+                if (std::towlower(token[i]) != std::towlower(flag[i])) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+}  // namespace
 
 /**
  * @brief Windows GUI 应用程序主入口函数
@@ -27,6 +82,11 @@
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLine, int nCmdShow) {
     (void)hPrevInstance;
     (void)nCmdShow;
+
+    // 供覆盖升级与卸载程序安全停止后台运行的 QuickClip 实例（先刷盘关库再退出）
+    if (lpCmdLine != nullptr && HasCliFlag(lpCmdLine, L"--quit")) {
+        return quickclip::app::SingleInstanceGuard::RequestRunningInstanceExit(4000U) ? 0 : 2;
+    }
 
     const bool launchedFromAutostart =
         (lpCmdLine != nullptr) && quickclip::app::StartupManager::HasAutostartFlag(lpCmdLine);

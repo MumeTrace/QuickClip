@@ -293,8 +293,12 @@ void SettingsWindow::MarkDirty() noexcept {
 }
 
 void SettingsWindow::OpenDefaultTab() noexcept {
-    activeTab_ = SettingsTab::StorageAndLimits;
-    navIndicatorPos_.Snap(0.0f);
+    OpenTab(SettingsTab::StorageAndLimits);
+}
+
+void SettingsWindow::OpenTab(SettingsTab tab) noexcept {
+    activeTab_ = tab;
+    navIndicatorPos_.Snap(static_cast<float>(static_cast<int>(tab)));
     bodyScrollActive_ = false;
     feedbackMessage_.clear();
     feedbackIsError_ = false;

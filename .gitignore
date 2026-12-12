@@ -1,5 +1,6 @@
 # Build directories
 build/
+dist/
 out/
 [Dd]ebug/
 [Rr]elease/

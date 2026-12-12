@@ -2,7 +2,7 @@
 
 轻量级 Windows 剪贴板历史管理器（C++20 / Win32 / DirectX 11 / Dear ImGui / SQLite3）。
 
-> 当前软件版本：v1.5.9（第六阶段：Material Design 3 + 毛玻璃拟态、低延迟 Flip VSync 动效管线与双窗口独立壁纸已完成）
+> 当前软件版本：v1.6.0（第七阶段：自定义多尺寸系统/托盘图标、静态运行库零依赖 Release、安全防误删 Inno Setup 安装与卸载方案已完成）
 
 ## 核心特性
 
@@ -21,9 +21,12 @@ cmake --preset vs2022-x64
 cmake --build --preset vs2022-debug
 cmake --build --preset vs2022-release
 
-# 3. 运行 CTest 单元测试（共 9 套测试、46 项用例）
+# 3. 运行 CTest 单元测试（共 9 套测试、47 项用例）
 ctest --preset vs2022-debug --output-on-failure
 ctest --test-dir build/vs2022-x64 -C Release --output-on-failure
+
+# 4. 一键 Release 构建、静态运行库审计、符号分离与打包（若安装 Inno Setup 6 自动产出 Setup 安装包）
+pwsh -ExecutionPolicy Bypass -File installer/scripts/build_release.ps1
 ```
 
 ## 文档

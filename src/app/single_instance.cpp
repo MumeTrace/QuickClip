@@ -20,11 +20,47 @@ constexpr wchar_t kSingleInstanceMutexName[] = L"Local\\QuickClip_SingleInstance
 /** 跨进程唤出消息注册名 */
 constexpr wchar_t kActivateMessageName[] = L"QuickClip.ActivateExistingInstance";
 
+/** 跨进程安全退出消息注册名（供覆盖升级与卸载前停止监听进程） */
+constexpr wchar_t kGracefulExitMessageName[] = L"QuickClip.GracefulExitInstance";
+
 }  // namespace
 
 UINT SingleInstanceGuard::ActivateWindowMessage() noexcept {
     static const UINT kMsg = RegisterWindowMessageW(kActivateMessageName);
     return kMsg;
+}
+
+UINT SingleInstanceGuard::GracefulExitMessage() noexcept {
+    static const UINT kMsg = RegisterWindowMessageW(kGracefulExitMessageName);
+    return kMsg;
+}
+
+bool SingleInstanceGuard::RequestRunningInstanceExit(DWORD timeoutMs) noexcept {
+    HWND existingHwnd = FindWindowW(kMainWindowClassName, nullptr);
+    if (existingHwnd == nullptr) {
+        return true;
+    }
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(existingHwnd, &pid);
+    HANDLE processHandle = (pid != 0) ? OpenProcess(SYNCHRONIZE, FALSE, pid) : nullptr;
+
+    PostMessageW(existingHwnd, GracefulExitMessage(), 0, 0);
+
+    if (processHandle != nullptr) {
+        const DWORD waitRes = WaitForSingleObject(processHandle, timeoutMs);
+        CloseHandle(processHandle);
+        return waitRes == WAIT_OBJECT_0;
+    }
+
+    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    while (GetTickCount64() < deadline) {
+        if (FindWindowW(kMainWindowClassName, nullptr) == nullptr) {
+            return true;
+        }
+        Sleep(50);
+    }
+    return FindWindowW(kMainWindowClassName, nullptr) == nullptr;
 }
 
 SingleInstanceGuard::SingleInstanceGuard(const wchar_t* customMutexName) {

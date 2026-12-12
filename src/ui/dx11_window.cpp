@@ -21,6 +21,7 @@
 
 #include "app/single_instance.h"
 #include "core/logger.h"
+#include "resource.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -117,6 +118,20 @@ bool Dx11Window::Create(HINSTANCE instance,
     wc.style = CS_CLASSDC;
     wc.lpfnWndProc = &Dx11Window::WindowProc;
     wc.hInstance = instance_;
+    wc.hIcon = static_cast<HICON>(LoadImageW(
+        instance_,
+        MAKEINTRESOURCEW(IDI_QUICKCLIP_APP),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON),
+        GetSystemMetrics(SM_CYICON),
+        LR_DEFAULTCOLOR | LR_SHARED));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(
+        instance_,
+        MAKEINTRESOURCEW(IDI_QUICKCLIP_APP),
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR | LR_SHARED));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = app::SingleInstanceGuard::kMainWindowClassName;
 
