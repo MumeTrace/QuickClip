@@ -1,8 +1,8 @@
-; ==============================================================================
+﻿; ==============================================================================
 ; @file        QuickClip.iss
 ; @brief       QuickClip Windows 安装、升级与高安全卸载 Inno Setup 6 脚本
 ; @details     1. 默认当前用户级安装（无需管理员权限），安装目录与 %AppData%\QuickClip 分离；
-;              2. 强制 AppendDir=yes 且不使用 [UninstallDelete] 删除 {app}，
+;              2. 强制 AppendDefaultDirName=yes 且不使用 [UninstallDelete] 删除 {app}，
 ;                 确保卸载只删除本安装器写入的文件，不会清理用户的其他文件夹；
 ;              3. 升级或卸载前通过跨进程消息安全退出 QuickClip，升级前自动备份数据库快照；
 ;              4. 卸载默认保留剪贴板历史；仅当用户明确确认删除时，采用白名单 + 重解析点保护
@@ -33,9 +33,9 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
-; 默认安装到当前用户目录，支持用户在向导中自定义目录；AppendDir=yes 防止直接选到父目录根
+; 默认安装到当前用户目录，支持用户在向导中自定义目录；AppendDefaultDirName=yes 防止直接选到父目录根
 DefaultDirName={autopf}\{#AppName}
-AppendDir=yes
+AppendDefaultDirName=yes
 UsePreviousAppDir=yes
 DisableDirPage=no
 DefaultGroupName={#AppName}
@@ -92,10 +92,9 @@ Filename: "{app}\{#AppExeName}"; Description: "立即启动 {#AppName}"; Flags: 
 
 [Code]
 const
-  FILE_ATTRIBUTE_DIRECTORY = $00000010;
-  FILE_ATTRIBUTE_REPARSE_POINT = $00000400;
-  INVALID_FILE_ATTRIBUTES = $FFFFFFFF;
-  SW_HIDE = 0;
+  QC_FILE_ATTR_DIRECTORY = $00000010;
+  QC_FILE_ATTR_REPARSE_POINT = $00000400;
+  QC_INVALID_FILE_ATTRIBUTES = $FFFFFFFF;
 
 function FindWindowW(lpClassName, lpWindowName: string): HWND;
   external 'FindWindowW@user32.dll stdcall';
@@ -114,7 +113,7 @@ var
   Attrs: DWORD;
 begin
   Attrs := GetFileAttributesW(Path);
-  Result := (Attrs <> INVALID_FILE_ATTRIBUTES) and ((Attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0);
+  Result := (Attrs <> QC_INVALID_FILE_ATTRIBUTES) and ((Attrs and QC_FILE_ATTR_REPARSE_POINT) <> 0);
 end;
 
 function IsRealDirectory(const Path: string): Boolean;
@@ -122,9 +121,9 @@ var
   Attrs: DWORD;
 begin
   Attrs := GetFileAttributesW(Path);
-  Result := (Attrs <> INVALID_FILE_ATTRIBUTES) and
-            ((Attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
-            ((Attrs and FILE_ATTRIBUTE_REPARSE_POINT) = 0);
+  Result := (Attrs <> QC_INVALID_FILE_ATTRIBUTES) and
+            ((Attrs and QC_FILE_ATTR_DIRECTORY) <> 0) and
+            ((Attrs and QC_FILE_ATTR_REPARSE_POINT) = 0);
 end;
 
 { 通过跨进程注册消息安全关闭运行中的 QuickClip（先落盘关库再移除托盘） }
@@ -178,9 +177,9 @@ begin
   if ForceDirectories(BackupDir) then
   begin
     if FileExists(DbFile) then
-      FileCopy(DbFile, BackupDir + '\quickclip.db', False);
+      CopyFile(DbFile, BackupDir + '\quickclip.db', False);
     if FileExists(CfgFile) then
-      FileCopy(CfgFile, BackupDir + '\config.ini', False);
+      CopyFile(CfgFile, BackupDir + '\config.ini', False);
   end;
 end;
 
@@ -205,7 +204,7 @@ begin
             { 重解析点（符号链接/联接点）：不递归进入目标目录，直接跳过 }
             Continue;
           end
-          else if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          else if (FindRec.Attributes and QC_FILE_ATTR_DIRECTORY) <> 0 then
           begin
             SafeCleanManagedSubDir(ItemPath);
             RemoveDir(ItemPath);
@@ -291,9 +290,9 @@ begin
       Params := '/Create /TN "QuickClip_AutoStart" /TR "\"' + ExePath + '\" --autostart" /SC ONLOGON /RL HIGHEST /F';
       if not ShellExec('runas', 'schtasks.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, ErrorCode) then
       begin
-        MsgBox('未能创建管理员权限开机自启计划任务（授权被取消或系统策略限制）。' + #13#10 +
+        SuppressibleMsgBox('未能创建管理员权限开机自启计划任务（授权被取消或系统策略限制）。' + #13#10 +
                '不影响 QuickClip 正常使用，您随时可在程序设置中开启普通权限开机自启。',
-               mbInformation, MB_OK);
+               mbInformation, MB_OK, IDOK);
       end;
     end;
   end;
@@ -304,8 +303,8 @@ begin
   Result := True;
   if not StopRunningQuickClipGracefully(4000) then
   begin
-    if MsgBox('检测到 QuickClip 正在后台运行，请先退出后再卸载。' + #13#10 +
-              '是否继续尝试卸载？', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDNO then
+    if SuppressibleMsgBox('检测到 QuickClip 正在后台运行，请先退出后再卸载。' + #13#10 +
+              '是否继续尝试卸载？', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDNO then
     begin
       Result := False;
     end;
@@ -325,12 +324,12 @@ begin
     DataDir := RemoveBackslashUnlessRoot(ExpandConstant('{userappdata}\QuickClip'));
     if IsRealDirectory(DataDir) then
     begin
-      { 默认选中“否”（保留数据），只有用户明确确认才执行受管目录白名单清理 }
-      if MsgBox('是否同时删除 QuickClip 的本地剪贴板历史、配置与界面壁纸？' + #13#10 + #13#10 +
+      { 默认选中“否”（保留数据），静默卸载同样默认保留，只有用户明确确认才执行受管目录白名单清理 }
+      if SuppressibleMsgBox('是否同时删除 QuickClip 的本地剪贴板历史、配置与界面壁纸？' + #13#10 + #13#10 +
                 '受管数据目录：' + DataDir + #13#10 + #13#10 +
                 '• 选择「否」（推荐）：保留历史记录与配置，方便日后重装直接恢复；' + #13#10 +
                 '• 选择「是」：仅清理上述 QuickClip 受管数据目录，不会触碰其他任何文件夹。',
-                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+                mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
       begin
         SafeDeleteQuickClipUserData();
       end;
