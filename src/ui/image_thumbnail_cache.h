@@ -24,6 +24,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "modules/image/image_codec.h"
 #include "storage/sqlite_storage.h"
@@ -131,16 +132,29 @@ public:
                                const std::string& formatStr);
 
     /**
-     * @brief 使指定记录的纹理与状态失效（删除单条记录后调用）
+     * @brief 使指定记录的纹理与状态失效（删除单条记录后调用；纹理延后至本帧提交结束后释放）
      *
      * @param clipId 被删记录 ID
      */
     void Invalidate(std::int64_t clipId);
 
     /**
-     * @brief 释放全部 GPU 纹理与缓存状态（清空历史、设备重建或退出时调用）
+     * @brief 清空缓存状态并回收 GPU 纹理（清空历史、隐藏窗口、设备重建或退出时调用）
+     *
+     * @param deferRelease true 仅将纹理移入待回收队列，留待本帧提交结束后由 FlushRetiredTextures 释放；
+     *                     false 立即释放全部已缓存及待回收纹理（仅在渲染帧外调用）
      */
-    void ClearGpuTextures() noexcept;
+    void ClearGpuTextures(bool deferRelease = false) noexcept;
+
+    /**
+     * @brief 释放当前帧内已退役的全部 D3D11 SRV（应在 ImGui_ImplDX11_RenderDrawData 与 Present 之后调用）
+     */
+    void FlushRetiredTextures() noexcept;
+
+    /**
+     * @brief 返回当前等待帧末释放的退役 SRV 数量（供单元测试验证生命周期）
+     */
+    std::size_t PendingRetiredCount() const noexcept { return retiredSrvs_.size(); }
 
 private:
     /** 后台待解码请求 */
@@ -173,7 +187,14 @@ private:
     void WorkerLoop();
 
     /**
-     * @brief 当总显存占用超出预算时，按最久未使用顺序释放多余 GPU 纹理
+     * @brief 将不再使用的 SRV 移入帧末延迟回收队列，防止渲染帧提交前提前释放导致悬空指针
+     *
+     * @param srv 待回收的 D3D11 着色器资源视图指针
+     */
+    void RetireSrv(ID3D11ShaderResourceView* srv) noexcept;
+
+    /**
+     * @brief 当总显存占用超出预算时，按最久未使用顺序淘汰多余 GPU 纹理至延迟回收队列
      */
     void EnforceVramBudget();
 
@@ -199,8 +220,9 @@ private:
     std::mutex uploadMutex_;
     std::deque<DecodedUpload> uploadQueue_;
 
-    /** 渲染线程独占的纹理缓存表与 LRU 计数 */
+    /** 渲染线程独占的纹理缓存表、LRU 计数与帧末待释放 SRV 队列 */
     std::unordered_map<std::int64_t, CacheEntry> cache_;
+    std::vector<ID3D11ShaderResourceView*> retiredSrvs_;
     std::uint64_t currentVramBytes_ = 0;
     std::uint64_t accessTick_ = 0;
 };

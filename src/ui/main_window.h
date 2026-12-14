@@ -48,8 +48,8 @@ enum class ClipCategoryTab {
  * @brief 主历史界面与上层应用的交互动作回调
  */
 struct MainWindowActions {
-    /** 请求提交选中记录（参数：记录 ID、是否自动粘贴），返回执行结果 */
-    std::function<clipboard::PasteOutcome(std::int64_t clipId, bool autoPaste)> onCommitClip;
+    /** 请求在当前渲染帧结束后提交选中记录（参数：记录 ID、是否自动粘贴） */
+    std::function<void(std::int64_t clipId, bool autoPaste)> onCommitClip;
     /** 切换暂停/恢复监听 */
     std::function<void()> onTogglePause;
     /** 清空历史（参数：是否包含置顶项） */
@@ -122,6 +122,13 @@ public:
      * @param isWarning true 使用警告/错误语义色；false 使用常规提示色
      */
     void ShowStatusBanner(std::string statusMessage, bool isWarning = false);
+
+    /**
+     * @brief 根据异步提交写回结果更新轻提示状态（由应用层在帧末执行写回后回调）
+     *
+     * @param outcome 写回与粘贴结果枚举
+     */
+    void HandleCommitOutcome(clipboard::PasteOutcome outcome);
 
     /**
      * @brief 查询当前是否有模态确认框或详情浮窗打开（用于防止失焦自动隐藏）

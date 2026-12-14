@@ -405,8 +405,17 @@ void Dx11Window::ShowAndFocus() {
 }
 
 void Dx11Window::Hide() noexcept {
-    if (hwnd_ == nullptr) {
+    if (hwnd_ == nullptr || !visible_) {
         return;
+    }
+    // 禁止在 ImGui 渲染帧尚未提交前同步隐藏与销毁纹理，自动延后到本帧 Present 结束后执行
+    if (inRenderFrame_) {
+        PostUiAction([this]() { Hide(); });
+        return;
+    }
+    if (d3dDeviceContext_ != nullptr) {
+        // 先解除管线对渲染目标与着色器资源的绑定，再通知上层释放 GPU 纹理
+        d3dDeviceContext_->ClearState();
     }
     if (callbacks_.onBeforeHide) {
         callbacks_.onBeforeHide();
@@ -416,7 +425,7 @@ void Dx11Window::Hide() noexcept {
     windowFocused_ = false;
     imeComposing_ = false;
     scheduler_.SetVisible(false);
-    // 窗口退入后台托盘时通知显卡驱动立即回收临时显存与内存缓存
+    // 窗口退入后台托盘时通知显卡驱动回收临时显存与驱动缓存
     TrimGraphicsMemory();
 }
 
@@ -1131,9 +1140,11 @@ void Dx11Window::ReleaseFontCpuBuffers() noexcept {
 
 void Dx11Window::TrimGraphicsMemory() noexcept {
     if (d3dDeviceContext_ != nullptr) {
+        // 按 Direct3D 11 规范在 Trim 前先 ClearState 解除管线引用，再 Flush 提交待处理指令
+        d3dDeviceContext_->ClearState();
         d3dDeviceContext_->Flush();
     }
-    if (d3dDevice_ != nullptr) {
+    if (d3dDevice_ != nullptr && d3dDevice_->GetDeviceRemovedReason() == S_OK) {
         IDXGIDevice3* dxgiDevice3 = nullptr;
         if (SUCCEEDED(d3dDevice_->QueryInterface(IID_PPV_ARGS(&dxgiDevice3))) && dxgiDevice3 != nullptr) {
             dxgiDevice3->Trim();
@@ -1242,6 +1253,13 @@ void Dx11Window::RenderFrame(std::uint64_t nowUs) {
         return;
     }
 
+    struct ScopedRenderFrameFlag {
+        bool& flag;
+        explicit ScopedRenderFrameFlag(bool& target) noexcept : flag(target) { flag = true; }
+        ~ScopedRenderFrameFlag() { flag = false; }
+    };
+    ScopedRenderFrameFlag frameGuard(inRenderFrame_);
+
     const std::uint64_t nowMs = nowUs / 1000ULL;
     float dtSec = 1.0f / 60.0f;
     if (lastFrameUs_ != 0ULL && nowUs > lastFrameUs_) {
@@ -1338,6 +1356,11 @@ void Dx11Window::RenderFrame(std::uint64_t nowUs) {
         scheduler_.OnDeviceLost();
     } else {
         scheduler_.OnFramePresented(nowMs);
+    }
+
+    // DrawData 已提交且 Present 完成，此时释放本帧内退役的 GPU 纹理不会产生悬空指针
+    if (callbacks_.onFrameFinished) {
+        callbacks_.onFrameFinished();
     }
 }
 

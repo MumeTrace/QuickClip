@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "core/models.h"
 #include "modules/image/image_codec.h"
@@ -179,6 +180,16 @@ public:
     void ReleaseGpuResources() noexcept;
 
     /**
+     * @brief 释放当前帧内被替换或清空的退役壁纸 D3D11 SRV（应在帧提交 Present 之后调用）
+     */
+    void FlushRetiredTextures() noexcept;
+
+    /**
+     * @brief 返回当前等待帧末释放的退役壁纸 SRV 数量（供单元测试验证生命周期）
+     */
+    std::size_t PendingRetiredCount() const noexcept { return retiredSrvs_.size(); }
+
+    /**
      * @brief 设备重建完成后重新请求加载当前已登记槽位的壁纸纹理
      */
     void ReloadAfterDeviceRestored();
@@ -301,6 +312,7 @@ private:
 
     void EnqueueSlotLoad(WallpaperSlot slot, const std::filesystem::path& path);
     void ClearSlotTexture(std::size_t idx) noexcept;
+    void RetireSrv(ID3D11ShaderResourceView* srv) noexcept;
     void WorkerLoop();
 
     std::filesystem::path appearanceDir_;
@@ -320,6 +332,8 @@ private:
 
     /** 三个纹理槽（Clipboard / Settings / DraftPreview），仅在主/渲染线程读写 GPU 指针 */
     std::array<SlotState, 3> slots_{};
+    /** 帧内替换或清空后等待本帧 Present 完成再释放的退役 SRV 队列 */
+    std::vector<ID3D11ShaderResourceView*> retiredSrvs_;
 };
 
 }  // namespace quickclip::ui

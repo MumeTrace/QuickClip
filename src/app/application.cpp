@@ -93,10 +93,22 @@ int Application::Run(HINSTANCE instance, bool launchedFromAutostart) {
     // 6. 构建主历史列表视图控制器与设置中心视图控制器
     ui::MainWindowActions uiActions;
     uiActions.onCommitClip = [this](std::int64_t clipId, bool autoPaste) {
-        return CommitClip(clipId, autoPaste);
+        // 延后到 ImGui 渲染帧提交完成后再执行隐藏、读盘写回与自动粘贴，防止帧内释放缩略图纹理
+        window_.PostUiAction([this, clipId, autoPaste]() {
+            const clipboard::PasteOutcome outcome = CommitClip(clipId, autoPaste);
+            if (mainWindow_) {
+                mainWindow_->HandleCommitOutcome(outcome);
+            }
+            if (outcome != clipboard::PasteOutcome::WriteFailed) {
+                window_.Hide();
+            }
+        });
     };
     uiActions.onTogglePause = [this]() { TogglePause(); };
-    uiActions.onClearHistory = [this](bool includePinned) { ClearHistory(includePinned); };
+    uiActions.onClearHistory = [this](bool includePinned) {
+        // 延后至帧末清空历史与缩略图缓存，避免在当前帧提交前销毁已写入绘制列表的纹理
+        window_.PostUiAction([this, includePinned]() { ClearHistory(includePinned); });
+    };
     uiActions.onOpenSettings = [this]() {
         window_.PostUiAction([this]() { ShowSettingsView(); });
     };
@@ -115,7 +127,9 @@ int Application::Run(HINSTANCE instance, bool launchedFromAutostart) {
     settingsActions.onApplyLimits = [this](std::uint32_t maxCount, std::uint64_t maxBytes, std::uint64_t& outEvicted) {
         return ApplyStorageLimits(maxCount, maxBytes, outEvicted);
     };
-    settingsActions.onClearHistory = [this](bool includePinned) { ClearHistory(includePinned); };
+    settingsActions.onClearHistory = [this](bool includePinned) {
+        window_.PostUiAction([this, includePinned]() { ClearHistory(includePinned); });
+    };
     settingsActions.onSetPaused = [this](bool paused) { SetPaused(paused); };
     settingsActions.onSetStrictMode = [this](bool strictMode) { SetStrictMode(strictMode); };
     settingsActions.onSetExcludedApps = [this](const std::vector<std::string>& apps) { SetExcludedApps(apps); };
@@ -183,6 +197,14 @@ int Application::Run(HINSTANCE instance, bool launchedFromAutostart) {
             mainWindow_->Render(ctx);
         }
     };
+    windowCallbacks.onFrameFinished = [this]() {
+        if (thumbnailCache_) {
+            thumbnailCache_->FlushRetiredTextures();
+        }
+        if (wallpaperManager_) {
+            wallpaperManager_->FlushRetiredTextures();
+        }
+    };
     windowCallbacks.onBeforeShow = [this]() {
         if (thumbnailCache_) {
             thumbnailCache_->SetWindowVisible(true);
@@ -198,7 +220,7 @@ int Application::Run(HINSTANCE instance, bool launchedFromAutostart) {
     windowCallbacks.onBeforeHide = [this]() {
         if (thumbnailCache_) {
             thumbnailCache_->SetWindowVisible(false);
-            thumbnailCache_->ClearGpuTextures();
+            thumbnailCache_->ClearGpuTextures(false);
         }
     };
     windowCallbacks.hasActiveModal = [this]() {
@@ -562,7 +584,7 @@ void Application::ClearHistory(bool includePinned) {
     privacyPolicy_.AdvanceEpoch();
     storage_.ClearHistory(includePinned);
     if (thumbnailCache_) {
-        thumbnailCache_->ClearGpuTextures();
+        thumbnailCache_->ClearGpuTextures(window_.IsInRenderFrame());
     }
     window_.NotifyDataChanged();
 }

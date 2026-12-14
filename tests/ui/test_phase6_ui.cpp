@@ -11,8 +11,11 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include <d3d11.h>
+#include <dxgi1_3.h>
 #include <windows.h>
 
 #include "app/startup_manager.h"
@@ -21,6 +24,7 @@
 #include "modules/image/image_codec.h"
 #include "storage/sqlite_storage.h"
 #include "test_framework.h"
+#include "ui/image_thumbnail_cache.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
 #include "ui/wallpaper_manager.h"
@@ -502,6 +506,161 @@ QC_TEST(StartupManagerCommandParsingAndIsolatedRegistryRoundTrip) {
     QC_ASSERT_TRUE(err.empty());
 
     RegDeleteKeyW(HKEY_CURRENT_USER, testSubKey.c_str());
+}
+
+/**
+ * @brief 验证缩略图与壁纸 GPU SRV 在帧内失效/替换时延后至帧末释放，避免 D3D11 提交时访问悬空指针
+ */
+QC_TEST(DeferredGpuSrvReleasePreventsMidFrameUseAfterFree) {
+    // 1. 创建无窗口 D3D11 WARP 设备，用于真实验证 COM 引用计数与 ClearState + Flush + Trim 链路
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    const D3D_FEATURE_LEVEL levels[2] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+    D3D_FEATURE_LEVEL achieved{};
+    const HRESULT hr = D3D11CreateDevice(
+        nullptr,
+        D3D_DRIVER_TYPE_WARP,
+        nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        levels,
+        2,
+        D3D11_SDK_VERSION,
+        &device,
+        &achieved,
+        &context);
+    QC_ASSERT_TRUE(SUCCEEDED(hr) && device != nullptr && context != nullptr);
+
+    auto probeRefCount = [](IUnknown* obj) -> ULONG {
+        obj->AddRef();
+        return obj->Release();
+    };
+
+    const auto dir = MakeUniqueTempDir("qc_srv_defer");
+    SqliteStorage storage;
+    storage.Open(dir / "quickclip.db");
+
+    // 2. 写入样本图片并等待缩略图缓存上传生成真实 SRV
+    DecodedRgbaImage sampleImg;
+    sampleImg.width = 48U;
+    sampleImg.height = 32U;
+    sampleImg.rgba.assign(48U * 32U * 4U, 180U);
+    const auto pngBytes = ImageCodec::EncodeRgbaToPng(sampleImg);
+    QC_ASSERT_TRUE(pngBytes.has_value());
+
+    const auto inserted = storage.UpsertImage(
+        *pngBytes,
+        "png",
+        "test_thumb.png",
+        1000,
+        100,
+        kDefaultMaxCacheBytes);
+    QC_ASSERT_EQ(UpsertStatus::Inserted, inserted.status);
+    const auto itemOpt = storage.GetById(inserted.clipId);
+    QC_ASSERT_TRUE(itemOpt.has_value() && !itemOpt->assets.empty());
+
+    ImageThumbnailCache thumbCache(storage);
+    thumbCache.Start();
+    thumbCache.SetWindowVisible(true);
+
+    ThumbnailView thumbView;
+    for (int i = 0; i < 80; ++i) {
+        thumbCache.PumpUploads(device);
+        thumbView = thumbCache.GetOrRequest(inserted.clipId, itemOpt->assets.front().relpath, "png");
+        if (thumbView.state == ThumbnailState::Ready && thumbView.srv != nullptr) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    QC_ASSERT_EQ(ThumbnailState::Ready, thumbView.state);
+    QC_ASSERT_TRUE(thumbView.srv != nullptr);
+
+    // 额外持有一份观测引用，用于精确检查缓存是否提前 Release
+    ID3D11ShaderResourceView* observedThumbSrv = thumbView.srv;
+    observedThumbSrv->AddRef();
+    QC_ASSERT_EQ(static_cast<ULONG>(2), probeRefCount(observedThumbSrv));
+
+    // 模拟渲染帧内删除或失效条目：纹理必须先进入待回收队列，本帧提交前仍保持存活
+    thumbCache.Invalidate(inserted.clipId);
+    QC_ASSERT_EQ(static_cast<std::size_t>(1), thumbCache.PendingRetiredCount());
+    QC_ASSERT_EQ(static_cast<ULONG>(2), probeRefCount(observedThumbSrv));
+
+    // 模拟本帧 Present 结束后调用 FlushRetiredTextures：缓存引用归还，无泄漏
+    thumbCache.FlushRetiredTextures();
+    QC_ASSERT_EQ(static_cast<std::size_t>(0), thumbCache.PendingRetiredCount());
+    QC_ASSERT_EQ(static_cast<ULONG>(1), probeRefCount(observedThumbSrv));
+    observedThumbSrv->Release();
+
+    // 再测 ClearGpuTextures(true) 延迟释放与 ClearGpuTextures(false) 帧外立即释放
+    thumbView = ThumbnailView{};
+    for (int i = 0; i < 80; ++i) {
+        thumbCache.PumpUploads(device);
+        thumbView = thumbCache.GetOrRequest(inserted.clipId, itemOpt->assets.front().relpath, "png");
+        if (thumbView.state == ThumbnailState::Ready && thumbView.srv != nullptr) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    QC_ASSERT_EQ(ThumbnailState::Ready, thumbView.state);
+    ID3D11ShaderResourceView* observedThumbSrv2 = thumbView.srv;
+    observedThumbSrv2->AddRef();
+
+    thumbCache.ClearGpuTextures(true);
+    QC_ASSERT_EQ(static_cast<std::size_t>(1), thumbCache.PendingRetiredCount());
+    QC_ASSERT_EQ(static_cast<ULONG>(2), probeRefCount(observedThumbSrv2));
+    thumbCache.FlushRetiredTextures();
+    QC_ASSERT_EQ(static_cast<std::size_t>(0), thumbCache.PendingRetiredCount());
+    QC_ASSERT_EQ(static_cast<ULONG>(1), probeRefCount(observedThumbSrv2));
+    observedThumbSrv2->Release();
+    thumbCache.Stop();
+
+    // 3. 验证 WallpaperManager 在帧内清空/替换壁纸时同样将原图与模糊 SRV 延后至帧末释放
+    const auto wpSrc = dir / "wp_defer.png";
+    QC_ASSERT_TRUE(WriteSamplePngFile(wpSrc, 64U, 48U, 140U));
+
+    WallpaperManager wpMgr(dir / "appearance");
+    WallpaperConfig wpCfg;
+    std::string wpErr;
+    QC_ASSERT_TRUE(wpMgr.ApplyWallpaper(
+        WallpaperTarget::Clipboard, wpCfg, wpSrc, 0.5f, 0.5f, 1.0f, 0.4f, wpCfg, wpErr));
+    wpMgr.PumpUploads(device);
+
+    const WallpaperTextureView wpView = wpMgr.GetTextureView(WallpaperSlot::Clipboard);
+    QC_ASSERT_TRUE(wpView.ready && wpView.srv != nullptr && wpView.blurredSrv != nullptr);
+    ID3D11ShaderResourceView* observedWpSrv = wpView.srv;
+    ID3D11ShaderResourceView* observedBlurSrv = wpView.blurredSrv;
+    observedWpSrv->AddRef();
+    observedBlurSrv->AddRef();
+    QC_ASSERT_EQ(static_cast<ULONG>(2), probeRefCount(observedWpSrv));
+    QC_ASSERT_EQ(static_cast<ULONG>(2), probeRefCount(observedBlurSrv));
+
+    // 帧内恢复默认壁纸：两张纹理均应进入退役队列，FlushRetiredTextures 前保持存活
+    wpMgr.ClearTargetWallpaper(WallpaperTarget::Clipboard, wpCfg);
+    QC_ASSERT_EQ(static_cast<std::size_t>(2), wpMgr.PendingRetiredCount());
+    QC_ASSERT_EQ(static_cast<ULONG>(2), probeRefCount(observedWpSrv));
+    QC_ASSERT_EQ(static_cast<ULONG>(2), probeRefCount(observedBlurSrv));
+
+    // 模拟本帧 Present 结束，先解绑管线再释放退役纹理并执行 Trim
+    context->ClearState();
+    wpMgr.FlushRetiredTextures();
+    QC_ASSERT_EQ(static_cast<std::size_t>(0), wpMgr.PendingRetiredCount());
+    QC_ASSERT_EQ(static_cast<ULONG>(1), probeRefCount(observedWpSrv));
+    QC_ASSERT_EQ(static_cast<ULONG>(1), probeRefCount(observedBlurSrv));
+    observedWpSrv->Release();
+    observedBlurSrv->Release();
+
+    context->ClearState();
+    context->Flush();
+    IDXGIDevice3* dxgiDevice3 = nullptr;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgiDevice3))) && dxgiDevice3 != nullptr) {
+        dxgiDevice3->Trim();
+        dxgiDevice3->Release();
+    }
+
+    context->Release();
+    device->Release();
+    storage.Close();
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
 }
 
 }  // namespace

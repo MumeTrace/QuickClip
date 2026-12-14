@@ -19,7 +19,7 @@ ImageThumbnailCache::ImageThumbnailCache(storage::SqliteStorage& storage, std::u
 
 ImageThumbnailCache::~ImageThumbnailCache() {
     Stop();
-    ClearGpuTextures();
+    ClearGpuTextures(false);
 }
 
 void ImageThumbnailCache::SetReadyCallback(std::function<void()> callback) {
@@ -91,7 +91,7 @@ void ImageThumbnailCache::PumpUploads(ID3D11Device* device) {
     for (auto& item : batch) {
         auto& entry = cache_[item.clipId];
         if (entry.srv != nullptr) {
-            entry.srv->Release();
+            RetireSrv(entry.srv);
             entry.srv = nullptr;
             currentVramBytes_ = (currentVramBytes_ >= entry.vramBytes) ? (currentVramBytes_ - entry.vramBytes) : 0;
             entry.vramBytes = 0;
@@ -190,7 +190,8 @@ void ImageThumbnailCache::Invalidate(std::int64_t clipId) {
     const auto it = cache_.find(clipId);
     if (it != cache_.end()) {
         if (it->second.srv != nullptr) {
-            it->second.srv->Release();
+            RetireSrv(it->second.srv);
+            it->second.srv = nullptr;
             currentVramBytes_ =
                 (currentVramBytes_ >= it->second.vramBytes) ? (currentVramBytes_ - it->second.vramBytes) : 0;
         }
@@ -201,10 +202,10 @@ void ImageThumbnailCache::Invalidate(std::int64_t clipId) {
     pendingIds_.erase(clipId);
 }
 
-void ImageThumbnailCache::ClearGpuTextures() noexcept {
+void ImageThumbnailCache::ClearGpuTextures(bool deferRelease) noexcept {
     for (auto& [id, entry] : cache_) {
         if (entry.srv != nullptr) {
-            entry.srv->Release();
+            RetireSrv(entry.srv);
             entry.srv = nullptr;
         }
     }
@@ -219,6 +220,25 @@ void ImageThumbnailCache::ClearGpuTextures() noexcept {
         std::lock_guard<std::mutex> lock(uploadMutex_);
         uploadQueue_.clear();
     }
+
+    if (!deferRelease) {
+        FlushRetiredTextures();
+    }
+}
+
+void ImageThumbnailCache::RetireSrv(ID3D11ShaderResourceView* srv) noexcept {
+    if (srv != nullptr) {
+        retiredSrvs_.push_back(srv);
+    }
+}
+
+void ImageThumbnailCache::FlushRetiredTextures() noexcept {
+    for (ID3D11ShaderResourceView* srv : retiredSrvs_) {
+        if (srv != nullptr) {
+            srv->Release();
+        }
+    }
+    retiredSrvs_.clear();
 }
 
 void ImageThumbnailCache::EnforceVramBudget() {
@@ -237,7 +257,8 @@ void ImageThumbnailCache::EnforceVramBudget() {
             break;
         }
 
-        victim->second.srv->Release();
+        RetireSrv(victim->second.srv);
+        victim->second.srv = nullptr;
         currentVramBytes_ =
             (currentVramBytes_ >= victim->second.vramBytes) ? (currentVramBytes_ - victim->second.vramBytes) : 0;
         cache_.erase(victim);

@@ -631,6 +631,7 @@ void MainWindow::DrawHistoryCard(std::size_t index,
 
     bool actionButtonClicked = false;
     bool actionButtonHovered = false;
+    bool itemDeleted = false;
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, palette.brandBlueHoverBg);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, palette.cardSelectedBg);
@@ -683,6 +684,7 @@ void MainWindow::DrawHistoryCard(std::size_t index,
     ImGui::PushStyleColor(ImGuiCol_Text, palette.dangerText);
     if (ImGui::SmallButton("删")) {
         actionButtonClicked = true;
+        itemDeleted = true;
         DeleteItemAt(index);
     }
     actionButtonHovered = actionButtonHovered || ImGui::IsItemHovered();
@@ -708,7 +710,7 @@ void MainWindow::DrawHistoryCard(std::size_t index,
         ThumbnailView thumbView;
         if (item.assetMissing) {
             thumbView.state = ThumbnailState::Missing;
-        } else if (bodyVisible && thumbnailCache_ != nullptr) {
+        } else if (!itemDeleted && bodyVisible && thumbnailCache_ != nullptr) {
             thumbView = thumbnailCache_->GetOrRequest(item.id, item.primaryAssetRelpath, item.primaryAssetFormat);
         }
 
@@ -812,28 +814,23 @@ void MainWindow::CommitSelection(std::int64_t clipId, bool autoPaste) {
         return;
     }
 
-    const clipboard::PasteOutcome outcome = actions_.onCommitClip(clipId, autoPaste);
+    // 交由应用层延后到本帧渲染提交结束后执行写回、隐藏与粘贴，避免帧内销毁正在使用的 GPU 纹理
+    actions_.onCommitClip(clipId, autoPaste);
+}
+
+void MainWindow::HandleCommitOutcome(clipboard::PasteOutcome outcome) {
     switch (outcome) {
         case clipboard::PasteOutcome::WriteFailed:
             ShowStatusBanner("写回剪贴板失败（正被占用），已保留当前选择", true);
             break;
         case clipboard::PasteOutcome::CopiedOnly:
             ShowStatusBanner("已复制到系统剪贴板", false);
-            if (actions_.onHideWindow) {
-                actions_.onHideWindow();
-            }
             break;
         case clipboard::PasteOutcome::CopiedAndPasteSent:
             ShowStatusBanner("已写回并发送粘贴", false);
-            if (actions_.onHideWindow) {
-                actions_.onHideWindow();
-            }
             break;
         case clipboard::PasteOutcome::CopiedManualPasteRequired:
             ShowStatusBanner("已写回剪贴板，请手动按 Ctrl+V 粘贴", true);
-            if (actions_.onHideWindow) {
-                actions_.onHideWindow();
-            }
             break;
     }
 }

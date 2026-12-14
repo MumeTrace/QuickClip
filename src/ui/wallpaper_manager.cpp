@@ -216,17 +216,33 @@ void WallpaperManager::ClearSlotTexture(std::size_t idx) noexcept {
     if (idx >= slots_.size()) {
         return;
     }
+    // 槽位纹理可能已在当前帧写入 ImDrawList，先移入退役队列，留待帧末 Present 后再 Release
     if (slots_[idx].srv != nullptr) {
-        slots_[idx].srv->Release();
+        RetireSrv(slots_[idx].srv);
         slots_[idx].srv = nullptr;
     }
     if (slots_[idx].blurredSrv != nullptr) {
-        slots_[idx].blurredSrv->Release();
+        RetireSrv(slots_[idx].blurredSrv);
         slots_[idx].blurredSrv = nullptr;
     }
     slots_[idx].ready = false;
     slots_[idx].width = 0;
     slots_[idx].height = 0;
+}
+
+void WallpaperManager::RetireSrv(ID3D11ShaderResourceView* srv) noexcept {
+    if (srv != nullptr) {
+        retiredSrvs_.push_back(srv);
+    }
+}
+
+void WallpaperManager::FlushRetiredTextures() noexcept {
+    for (ID3D11ShaderResourceView* srv : retiredSrvs_) {
+        if (srv != nullptr) {
+            srv->Release();
+        }
+    }
+    retiredSrvs_.clear();
 }
 
 void WallpaperManager::EnqueueSlotLoad(WallpaperSlot slot, const std::filesystem::path& path) {
@@ -425,6 +441,7 @@ void WallpaperManager::ReleaseGpuResources() noexcept {
     for (std::size_t i = 0; i < slots_.size(); ++i) {
         ClearSlotTexture(i);
     }
+    FlushRetiredTextures();
 }
 
 void WallpaperManager::ReloadAfterDeviceRestored() {

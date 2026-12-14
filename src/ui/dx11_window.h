@@ -86,6 +86,8 @@ struct FrameRenderContext {
 struct WindowCallbacks {
     /** 渲染单帧 ImGui 内容 */
     std::function<void(FrameRenderContext& ctx)> onRender;
+    /** 单帧 DrawData 提交与 Present 结束后回调（用于安全释放本帧退役的 GPU 纹理） */
+    std::function<void()> onFrameFinished;
     /** 处理 Win32 原生消息（供托盘、热键、单实例激活等模块拦截） */
     std::function<bool(UINT msg, WPARAM wParam, LPARAM lParam)> onCustomMessage;
     /** 窗口即将显示时回调（用于刷新历史列表与重置搜索焦点） */
@@ -179,6 +181,11 @@ public:
      * @brief 获取主窗口是否当前可见
      */
     bool IsVisible() const noexcept;
+
+    /**
+     * @brief 查询当前是否正处于 RenderFrame 帧渲染与提交期间（用于防止帧内提前释放 GPU 资源）
+     */
+    bool IsInRenderFrame() const noexcept { return inRenderFrame_; }
 
     /**
      * @brief 获取主窗口原生 Win32 句柄
@@ -280,6 +287,7 @@ private:
 
     bool imguiInitialized_ = false;
     bool visible_ = false;
+    bool inRenderFrame_ = false;
     bool windowFocused_ = false;
     bool imeComposing_ = false;
     bool systemDark_ = false;
