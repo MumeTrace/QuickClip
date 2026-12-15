@@ -40,3 +40,7 @@ pwsh -ExecutionPolicy Bypass -File installer/scripts/build_release.ps1
 - [第五阶段设计文档（全功能测试与质量保障）](docs/第五阶段设计文档.md)
 - [第六阶段设计文档（界面美观与交互体验优化）](docs/第六阶段设计文档.md)
 - [第七阶段设计文档（打包安装与卸载）](docs/第七阶段设计文档.md)
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
